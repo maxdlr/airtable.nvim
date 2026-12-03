@@ -5,7 +5,7 @@ local regions = require("airtable.regions")
 local function setup_buffer()
 	local layout = render.layout(
 		helpers.record({ Title = "Fix login", Status = "Todo", Description = "Line 1\nLine 2", Estimate = 3 }),
-		{ editable = true, field_types = helpers.FIELD_TYPES }
+		{ editable = true, schema = helpers.SCHEMA }
 	)
 	local buf = vim.api.nvim_create_buf(false, true)
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, layout.lines)

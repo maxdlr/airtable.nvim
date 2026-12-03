@@ -42,10 +42,10 @@ describe("record buffer keystrokes", function()
 		server_fields = { Title = "Fix login", Description = "Line 1\nLine 2", Estimate = 3 }
 		local server = helpers.record(server_fields)
 		restore_api = helpers.stub(api, {
-			get_field_types = function(cb)
-				cb(helpers.FIELD_TYPES, nil)
+			get_fields = function(cb)
+				cb(helpers.SCHEMA, nil)
 			end,
-			get_recordById = function(_, cb)
+			get_record = function(_, cb)
 				cb(vim.deepcopy(server), nil)
 			end,
 			update_record = function(_, fields, callback)

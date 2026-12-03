@@ -39,10 +39,10 @@ describe("record buffer", function()
 		calls = {}
 		server = helpers.record(vim.deepcopy(RECORD_FIELDS))
 		restore_api = helpers.stub(api, {
-			get_field_types = function(cb)
-				cb(helpers.FIELD_TYPES, nil)
+			get_fields = function(cb)
+				cb(helpers.SCHEMA, nil)
 			end,
-			get_recordById = function(_, cb)
+			get_record = function(_, cb)
 				cb(vim.deepcopy(server), nil)
 			end,
 			update_record = function(record_id, fields, callback)

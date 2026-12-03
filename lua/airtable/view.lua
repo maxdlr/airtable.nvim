@@ -2,12 +2,16 @@
 -- edited in place and autosaved (see airtable.autosave), and everything else is
 -- read-only (see airtable.regions for how that's enforced).
 
-local config = require("airtable.config")
-local notify = require("airtable.notify").notify
+local actions = require("airtable.actions")
 local api = require("airtable.api")
-local render = require("airtable.render")
-local regions = require("airtable.regions")
 local autosave = require("airtable.autosave")
+local config = require("airtable.config")
+local edit = require("airtable.edit")
+local format = require("airtable.format")
+local notify = require("airtable.notify")
+local regions = require("airtable.regions")
+local render = require("airtable.render")
+local ui = require("airtable.ui")
 
 local M = {}
 
@@ -67,7 +71,7 @@ end
 ---@param session AirtableSession
 local function update_name(session)
 	local name_field = config.options.buffer.name and config.options.buffer.name.field
-	local identifier = name_field and api.format_field(session.record.fields[name_field]) or ""
+	local identifier = name_field and format.field(session.record.fields[name_field]) or ""
 	if identifier == "" then
 		identifier = session.record_id
 	end
@@ -103,7 +107,7 @@ local function render_into(session, record, opts)
 		end
 	end
 
-	local layout = render.layout(record, { editable = true, field_types = session.field_types, values = values })
+	local layout = render.layout(record, { editable = true, schema = session.schema, values = values })
 	local row, col = current_cursor(session)
 
 	session.rendering = true
@@ -166,7 +170,7 @@ local function restore(session)
 	end
 	local values = regions.values(session.buf, session.regions)
 	render_into(session, session.record, { values = values, keep_undo = true, keep_baseline = true })
-	notify("Read-only", "only field values can be edited, change reverted", vim.log.levels.WARN)
+	notify.notify("Read-only", "only field values can be edited, change reverted", vim.log.levels.WARN)
 	autosave.changed(session)
 end
 
@@ -238,8 +242,8 @@ function on_change(session)
 end
 
 ---@param session AirtableSession
----@return string? key buffer.fields key of the section under the cursor
-local function section_key_at_cursor(session)
+---@return AirtableBufferField? the `buffer.fields` entry whose section is under the cursor
+function M.field_at_cursor(session)
 	local row = current_cursor(session)
 	if not row then
 		return nil
@@ -251,7 +255,7 @@ local function section_key_at_cursor(session)
 			found = section.key
 		end
 	end
-	return found
+	return found and config.buffer_field_by_key(found) or nil
 end
 
 -- Moves the cursor to the end of a field's region and starts insert mode there.
@@ -272,13 +276,32 @@ function M.focus_field(session, field)
 			return
 		end
 	end
-	notify("Not Editable", string.format('"%s" can\'t be edited in the buffer', field), vim.log.levels.INFO)
+	notify.notify("Not Editable", string.format('"%s" can\'t be edited in the buffer', field), vim.log.levels.INFO)
 end
 
 ---@param session AirtableSession
+---@param field string
+---@return boolean
+local function has_region(session, field)
+	for _, region in ipairs(session.regions) do
+		if region.field == field then
+			return true
+		end
+	end
+	return false
+end
+
+---Text fields shown in the buffer are edited in it; the others, and select fields,
+---from a float, then the buffer shows the new value (unsaved text edits are saved
+---first and kept).
+---@param session AirtableSession
 ---@param entry AirtableEditableField
-local function start_select(session, entry)
-	require("airtable.edit").edit_select(session.record_id, entry.field, function(updated_record)
+function M.edit(session, entry)
+	if entry.type == "text" and has_region(session, entry.field) then
+		M.focus_field(session, entry.field)
+		return
+	end
+	local function on_updated(updated_record)
 		if session.closed then
 			return
 		end
@@ -288,27 +311,23 @@ local function start_select(session, entry)
 		end
 		render_into(session, latest, { preserve_dirty = true })
 		update_name(session)
-	end)
-end
-
----@param session AirtableSession
----@param entry AirtableEditableField
-local function start_edit(session, entry)
+	end
 	if entry.type == "select" then
-		start_select(session, entry)
+		edit.select(session.record, entry.field, on_updated)
 	else
-		M.focus_field(session, entry.field)
+		edit.text(session.record, entry.field, on_updated)
 	end
 end
 
 ---@param session AirtableSession
-local function refresh(session)
+function M.refresh(session)
 	if autosave.is_dirty(session) then
 		autosave.flush_sync(session)
 	end
-	api.get_recordById(session.record_id, function(record, err)
+	notify.loading("reloading the record…")
+	api.get_record(session.record_id, function(record, err)
 		if err then
-			notify(err.category, err.message, vim.log.levels.ERROR)
+			notify.error(err)
 			return
 		end
 		if session.closed then
@@ -317,86 +336,8 @@ local function refresh(session)
 		render_into(session, record, { preserve_dirty = true })
 		autosave.reset_status(session)
 		update_name(session)
-		notify("Refreshed", "record reloaded from Airtable", vim.log.levels.INFO)
+		notify.notify("Refreshed", "record reloaded from Airtable", vim.log.levels.INFO, { id = notify.LOADING_ID })
 	end)
-end
-
-local function with_record_url(record_id, fn)
-	api.record_url(record_id, function(url, err)
-		if err then
-			notify(err.category, err.message, vim.log.levels.ERROR)
-			return
-		end
-		fn(url)
-	end)
-end
-
----@param session AirtableSession
-local function open_context_menu(session)
-	local editable = config.options.buffer.editable or {}
-
-	local commands = {
-		{
-			label = "Open in browser",
-			action = function()
-				with_record_url(session.record_id, vim.ui.open)
-			end,
-		},
-		{
-			label = "Browse comments",
-			action = function()
-				require("airtable.comments").pick(session.record_id)
-			end,
-		},
-		{
-			label = "Copy record URL",
-			action = function()
-				with_record_url(session.record_id, function(url)
-					vim.fn.setreg("+", url)
-					notify("Copied", "record URL copied to clipboard", vim.log.levels.INFO)
-				end)
-			end,
-		},
-		{
-			label = "Refresh",
-			action = function()
-				refresh(session)
-			end,
-		},
-	}
-
-	if #editable > 0 then
-		table.insert(commands, { label = "───────────────", action = false })
-		for _, entry in ipairs(editable) do
-			table.insert(commands, {
-				label = entry.name or (" " .. entry.field),
-				action = function()
-					start_edit(session, entry)
-				end,
-			})
-		end
-	end
-
-	require("honcho").honcho_picker("Airtable record", commands)()
-end
-
----@return string?
-local function url_under_cursor()
-	local ok, result = pcall(function()
-		local line = vim.api.nvim_get_current_line()
-		local cursor_col = vim.api.nvim_win_get_cursor(0)[2]
-		for start_col, url in line:gmatch("()(https?://[^%s%)%]>\"']+)") do
-			local end_col = start_col + #url - 1
-			if cursor_col >= start_col - 1 and cursor_col <= end_col - 1 then
-				return url
-			end
-		end
-		return nil
-	end)
-	if ok then
-		return result
-	end
-	return nil
 end
 
 ---@param session AirtableSession
@@ -416,26 +357,31 @@ local function set_keymaps(session)
 	end
 
 	map("n", "<CR>", function()
-		open_context_menu(session)
+		actions.open_buffer_menu(session)
 	end, "Airtable record actions")
 
 	map("n", "go", function()
-		local url = url_under_cursor()
+		local url = ui.url_under_cursor()
 		if not url then
-			notify("No URL", "no URL under cursor", vim.log.levels.INFO)
+			notify.notify("No URL", "no URL under cursor", vim.log.levels.INFO)
 			return
 		end
 		vim.ui.open(url)
 	end, "Open URL under cursor")
 
+	-- The PR hover comes from prs.nvim when it's installed.
+	map("n", "K", function()
+		local ok, hover = pcall(require, "prs.hover")
+		return ok and hover.at_cursor() and "" or "K"
+	end, "Show the linked GitHub PR / keyword lookup", true)
+
 	-- On a select field's section, `e` opens its choices; elsewhere it's the motion.
 	map("n", "e", function()
-		local key = section_key_at_cursor(session)
-		local field_entry = key and config.buffer_field_by_key(key)
+		local field_entry = M.field_at_cursor(session)
 		local entry = field_entry and config.editable_entry(field_entry.field)
 		if entry and entry.type == "select" then
 			vim.schedule(function()
-				start_select(session, entry)
+				M.edit(session, entry)
 			end)
 			return ""
 		end
@@ -506,6 +452,14 @@ local function set_autocmds(session)
 	on("BufWriteCmd", function()
 		autosave.flush_sync(session)
 	end)
+	-- Scheduled: the mode may still read as insert inside InsertLeave.
+	on("InsertLeave", function()
+		vim.schedule(function()
+			if not session.closed and autosave.is_dirty(session) then
+				autosave.changed(session)
+			end
+		end)
+	end)
 	-- Deferred a tick: when the buffer is being deleted, BufUnload runs right after and
 	-- saves synchronously; the deferred flush then sees the closed session and skips.
 	on({ "BufLeave", "BufHidden" }, function()
@@ -550,9 +504,9 @@ local function set_filetype(buf)
 end
 
 ---@param record AirtableRecord
----@param field_types table<string, string>?
+---@param schema table<string, AirtableFieldInfo>?
 ---@return AirtableSession
-local function create_session(record, field_types)
+local function create_session(record, schema)
 	local buf = vim.api.nvim_create_buf(false, true)
 	-- acwrite: `:w` runs BufWriteCmd (save now), and 'modified' tracks unsaved edits.
 	vim.bo[buf].buftype = "acwrite"
@@ -565,7 +519,7 @@ local function create_session(record, field_types)
 		buf = buf,
 		record_id = record.id,
 		record = record,
-		field_types = field_types,
+		schema = schema,
 		regions = {},
 		baseline = {},
 		saving = false,
@@ -589,14 +543,14 @@ end
 local warned_types = {}
 
 -- `type = "text"` only works for fields whose value is text (or a number).
----@param field_types table<string, string>
-local function warn_unsupported_types(field_types)
+---@param schema table<string, AirtableFieldInfo>
+local function warn_unsupported_types(schema)
 	for _, entry in ipairs(config.options.buffer.editable or {}) do
-		local field_type = field_types[entry.field]
+		local field_type = schema[entry.field] and schema[entry.field].type
 		if entry.type == "text" and field_type and not render.INLINE_TYPES[field_type] then
 			if not warned_types[entry.field] then
 				warned_types[entry.field] = true
-				notify(
+				notify.notify(
 					"Config Error",
 					string.format(
 						'"buffer.editable" field "%s" is a %s field: type = "text" only supports text and number fields',
@@ -610,30 +564,17 @@ local function warn_unsupported_types(field_types)
 	end
 end
 
-local function has_inline_fields()
-	for _, entry in ipairs(config.options.buffer.editable or {}) do
-		if entry.type == "text" then
-			return true
-		end
-	end
-	return false
-end
-
--- Field types are needed to tell single-line fields apart and reject non-text ones.
--- The schema is cached, so this costs one request per session at most.
-local function with_field_types(callback)
-	if not has_inline_fields() then
-		callback(nil)
-		return
-	end
-	api.get_field_types(function(field_types, err)
+-- Field types tell single-line fields apart and reject non-text ones; choices color
+-- select values. Cached, so one request per session at most.
+local function with_schema(callback)
+	api.get_fields(function(schema, err)
 		if err then
-			notify(err.category, "couldn't load field types: " .. err.message, vim.log.levels.WARN)
+			notify.notify(err.category, "couldn't load the table's fields: " .. err.message, vim.log.levels.WARN)
 			callback(nil)
 			return
 		end
-		warn_unsupported_types(field_types)
-		callback(field_types)
+		warn_unsupported_types(schema)
+		callback(schema)
 	end)
 end
 
@@ -641,15 +582,15 @@ end
 ---@param opts { focus_field: string? }? focus_field: put the cursor in that field, in insert mode
 function M.open(record_id, opts)
 	opts = opts or {}
-	notify("Loading", "fetching record...", vim.log.levels.INFO)
-	with_field_types(function(field_types)
-		api.get_recordById(record_id, function(record, err)
+	notify.loading("fetching the record…")
+	with_schema(function(schema)
+		api.get_record(record_id, function(record, err)
 			if err then
-				notify(err.category, err.message, vim.log.levels.ERROR)
+				notify.error(err)
 				return
 			end
 			if not record then
-				notify("No Record", string.format('no record found for id "%s"', record_id), vim.log.levels.INFO)
+				notify.notify("No Record", string.format('no record found for id "%s"', record_id), vim.log.levels.INFO)
 				return
 			end
 
@@ -657,12 +598,12 @@ function M.open(record_id, opts)
 			local buf = buffers_by_record[record.id]
 			local session = buf and sessions[buf]
 			if session and vim.api.nvim_buf_is_valid(buf) then
-				session.field_types = field_types or session.field_types
+				session.schema = schema or session.schema
 				render_into(session, record, { preserve_dirty = true })
 				autosave.reset_status(session)
 				update_name(session)
 			else
-				session = create_session(record, field_types)
+				session = create_session(record, schema)
 			end
 
 			vim.api.nvim_set_current_buf(session.buf)

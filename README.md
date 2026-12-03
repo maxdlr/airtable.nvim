@@ -16,7 +16,7 @@ Airtable URL, and optional safe editing of specific fields you explicitly config
 - Neovim ≥ 0.10
 - [plenary.nvim](https://github.com/nvim-lua/plenary.nvim)
 - [snacks.nvim](https://github.com/folke/snacks.nvim)
-- [honcho.nvim](https://github.com/maxdlr/honcho.nvim)
+- A [Nerd Font](https://www.nerdfonts.com/) for the menu icons and pills
 
 ## Installation
 
@@ -27,7 +27,6 @@ Airtable URL, and optional safe editing of specific fields you explicitly config
 vim.pack.add({
   'https://github.com/nvim-lua/plenary.nvim',
   'https://github.com/folke/snacks.nvim',
-  'https://github.com/maxdlr/honcho.nvim',
   'https://github.com/maxdlr/airtable.nvim',
 })
 ```
@@ -39,8 +38,8 @@ vim.pack.add({
 
 ```lua
 {
-  'you/airtable.nvim',
-  dependencies = { 'nvim-lua/plenary.nvim', 'folke/snacks.nvim', 'maxdlr/honcho.nvim' },
+  'maxdlr/airtable.nvim',
+  dependencies = { 'nvim-lua/plenary.nvim', 'folke/snacks.nvim' },
   opts = { --[[ see Configuration below ]] },
 }
 ```
@@ -52,8 +51,8 @@ vim.pack.add({
 
 ```lua
 use({
-  'you/airtable.nvim',
-  requires = { 'nvim-lua/plenary.nvim', 'folke/snacks.nvim', 'maxdlr/honcho.nvim' },
+  'maxdlr/airtable.nvim',
+  requires = { 'nvim-lua/plenary.nvim', 'folke/snacks.nvim' },
   config = function() require('airtable').setup({ --[[ see Configuration below ]] }) end,
 })
 ```
@@ -175,10 +174,12 @@ require('airtable').setup({
 Opening a record (and its picker preview) styles each `buffer.fields` entry based on
 its key name, no configuration needed:
 
-- Keys like `status`, `assignee`, `reviewer`, `type`, `priority`, or `label` render as a
-  colored pill — the color is derived deterministically from the field's value, so the
-  same value always gets the same color.
-- Keys like `name`, `title`, or `id` render with heading-style emphasis.
+- Keys containing the word `status`, `assignee`, `reviewer`, `type`, `priority`,
+  `label`, `squad` or `application` (plural included: `Reviewers`) render as colored
+  pills, one per value. A select value takes its color in Airtable; other values get a
+  color derived from their text, so the same value always gets the same color.
+- Keys containing the word `name`, `title` or `id` (`ticket_name`, `Ticket ID`, not
+  `Paid`) render with heading-style emphasis.
 - Everything else renders as plain text with a left border bar.
 
 Colors adapt to your colorscheme and never break the render — if a color can't be
@@ -254,12 +255,16 @@ result_line = {
 Add `date_format` explicitly to a `buffer.fields` or `result_line` entry to override the
 auto-detected default:
 
-| Value                                | Result                                                 |
-| ------------------------------------ | ------------------------------------------------------ |
-| `date_format = 'datetime'` (default) | 01/01/2026 - 21:09                                     |
-| `date_format = 'date'` (default)     | 01/01/2026                                             |
-| `date_format = 'time'` (default)     | 21:09                                                  |
-| `date_format = 'short_date'`         | 27/10, or 10/12/2025 if the year isn't the current one |
+Dates are shown in your local time (Airtable sends them in UTC). Without `date_format`,
+a date-time shows as `datetime` in the record buffer and as `date` in the picker.
+
+| Value                        | Result                                                 |
+| ---------------------------- | ------------------------------------------------------ |
+| `date_format = 'datetime'`   | 01/01/2026 - 21:09                                     |
+| `date_format = 'date'`       | 01/01/2026                                             |
+| `date_format = 'time'`       | 21:09                                                  |
+| `date_format = 'short_date'` | 27/10, or 10/12/2025 if the year isn't the current one |
+| `date_format = 'relative'`   | 3h ago, 2d ago, 5mo ago                                |
 
 ```lua
 buffer = {
@@ -303,7 +308,26 @@ require('airtable').setup({
 ```vim
 :Airtable                  " open the default picker
 :Airtable Open bugs        " open a specific picker by name
-:AirtableResume             " reopen the last viewed record, or the default picker if none
+:AirtableMenu              " the launcher: every picker, then Resume
+:AirtableResume            " reopen the last viewed record, or the default picker if none
+```
+
+### Launcher
+
+`require('airtable').menu()` lists your pickers, then *Resume*. Give a picker an `icon`,
+a `color` (hex) and a `desc` to style its row; the default picker is marked `default`.
+Menus share one border color, `menu.border_color`:
+
+```lua
+require('airtable').setup({
+  menu = { border_color = '#D1FF1B' }, -- default: '#FCB400'
+  pickers = {
+    { name = 'Mine', icon = '🫱', color = '#D1FF1B', result_line = { --[[ ... ]] } },
+    { name = 'Everyone', icon = '🧑‍🤝‍🧑', color = '#36FFFF', desc = 'the team', result_line = { --[[ ... ]] } },
+  },
+})
+
+vim.keymap.set('n', '<leader>ra', function() require('airtable').menu() end, { desc = 'Airtable' })
 ```
 
 ### Search
@@ -320,20 +344,26 @@ feature-flag-xyz         " matches only if it's in the visible row
 --feature-flag-xyz       " matches anywhere in the record's configured fields
 ```
 
-Pressing `<CR>` on a record opens an action menu: open in buffer, open in browser, copy
-URL, and an "Edit `<field>`" action for every `buffer.editable` entry. Select fields open
-their choices on top of the picker; text fields open the record buffer with the cursor at
-the end of that field, in insert mode. Every action keeps the picker open except opening
-in a buffer and editing a text field.
+Pressing `<CR>` on a record opens an action menu: open the record, open in browser,
+copy its URL, browse comments, and an edit action for every `buffer.editable` entry.
+Select fields open their choices on top of the picker. Text fields open the record
+buffer with the cursor at the end of that field, in insert mode, or a float when the
+buffer doesn't show that field. Every action keeps the picker open except opening the
+record buffer.
 
 Inside a record buffer:
 
 | Key    | Action                                                                        |
 | ------ | ----------------------------------------------------------------------------- |
-| `<CR>` | Actions: open in browser, browse comments, copy URL, refresh, edit a field    |
+| `<CR>` | Actions, those about the field under the cursor first (see below)             |
 | `go`   | Open the URL under the cursor                                                 |
+| `K`    | On a GitHub PR link, with [prs.nvim](https://github.com/maxdlr/prs.nvim) installed: that PR's state, checks, reviewers and description in a float. Elsewhere: the usual `K`. |
 | `e`    | On a `select` field's section: pick a new value. Elsewhere: the usual motion. |
 | `:w`   | Save pending text edits now                                                   |
+
+The `<CR>` menu starts with the field under the cursor: its edit action, *Open link*
+when its value holds a URL, and *Copy `<field>`*. Then the record's actions (open in
+browser, copy URL, browse comments, refresh) and the other fields' edit actions.
 
 The record buffer has its own filetype, `airtable`, highlighted with the markdown
 treesitter parser. Your markdown linters, LSPs and formatters don't attach to it. Hook
@@ -346,8 +376,13 @@ into `FileType airtable` if you want something there.
 
 - **`type = 'text'`** — edit the field directly in the record buffer, with any Vim
   motion or operator. Changes are saved automatically `buffer.autosave.debounce_ms`
-  (default 1000) after you stop typing, all changed fields in one request. They're also
-  saved right away on `:w`, when you leave the buffer, and when Neovim exits.
+  (default 1000) after an edit in normal mode or after you leave insert mode, never
+  while you're typing, all changed fields in one request. They're also saved right away
+  on `:w`, when you leave the buffer, and when Neovim exits.
+  - A text field that isn't in `buffer.fields` is edited from the menus in a float:
+    `<C-CR>` saves, `q` closes and keeps the text as a draft for next time. `<C-CR>`
+    needs a terminal that sends it distinctly (kitty, WezTerm, Ghostty, Alacritty,
+    iTerm2 with CSI u).
   - Everything that isn't an editable field is read-only. Typing there is refused, and
     an edit that crosses into it (e.g. `dG`) is reverted, keeping your field changes.
   - Single-line fields (single line text, URL, email, phone, number) can't get a line
@@ -359,14 +394,16 @@ into `FileType airtable` if you want something there.
     successful save also toasts which fields were saved. While
     edits are unsaved the buffer is `'modified'`, so `:q` warns you.
   - Set `buffer.autosave.enabled = false` to only save on `:w`.
-- **`type = 'select'`** — opens a picker listing the field's valid choices. Pressing
-  `<CR>` on a choice saves it immediately, then the record buffer refreshes in place
-  (unsaved text edits are saved first and kept).
+- **`type = 'select'`** — opens a picker listing the field's choices, with their
+  Airtable colors and the current value selected. Pressing `<CR>` on a choice saves it
+  immediately, then the record buffer refreshes in place (unsaved text edits are saved
+  first and kept). On a multiple select, `<Tab>` toggles values and `<CR>` saves them
+  all.
 
 ### Keymaps
 
 ```lua
-vim.keymap.set('n', '<leader>aa', function() require('airtable').open() end, { desc = 'Airtable' })
+vim.keymap.set('n', '<leader>aa', function() require('airtable').menu() end, { desc = 'Airtable' })
 vim.keymap.set('n', '<leader>ab', function() require('airtable').open('Open bugs') end, { desc = 'Airtable: open bugs' })
 vim.keymap.set('n', '<leader>ar', function() require('airtable').resume() end, { desc = 'Airtable: resume' })
 ```

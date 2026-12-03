@@ -33,4 +33,25 @@ describe("config", function()
 		assert.is_false(config.is_inline_editable("Notes"))
 		assert.are.equal("select", config.editable_entry("Status").type)
 	end)
+
+	it("accepts relative dates and checks result_line date formats too", function()
+		config.setup({
+			base_id = "app",
+			table_name = "T",
+			buffer = { fields = { { key = "title", field = "Title" }, { key = "seen", field = "Seen", date_format = "relative" } } },
+			pickers = { { name = "All", result_line = { { field = "Seen", date_format = "yesterday" } } } },
+		})
+		assert.are.equal(1, #notified)
+		assert.matches('result_line "Seen" has invalid date_format "yesterday"', notified[1].message)
+	end)
+
+	it("keeps editable fields that the buffer doesn't show, without a warning", function()
+		config.setup({
+			base_id = "app",
+			table_name = "T",
+			buffer = { editable = { { field = "LOE", type = "text" } } },
+		})
+		assert.are.equal(0, #notified)
+		assert.are.equal("text", config.editable_entry("LOE").type)
+	end)
 end)

@@ -1,9 +1,10 @@
 -- Saves a record buffer's edited regions back to Airtable.
 --
 -- A field is dirty when its region's text differs from its baseline (the value last
--- known to be on Airtable). Every change restarts one debounce timer per buffer; when
--- it fires, all dirty fields go out in a single PATCH. Saves never overlap: edits made
--- while one is in flight queue another save right after it.
+-- known to be on Airtable). One debounce timer per buffer, held while the user is in
+-- insert mode in it and started on InsertLeave, like an auto-save on Neovim's own
+-- buffers; when it fires, all dirty fields go out in a single PATCH. Saves never
+-- overlap: edits made while one is in flight queue another save right after it.
 --
 -- The buffer is never re-rendered from a save's response, since the user may still be
 -- typing; only the baselines move.
@@ -244,7 +245,13 @@ function M.flush_sync(session)
 	return record, err
 end
 
--- Call after every user edit.
+---@param session AirtableSession
+---@return boolean
+local function typing(session)
+	return vim.api.nvim_get_current_buf() == session.buf and vim.api.nvim_get_mode().mode:match("^[iR]") ~= nil
+end
+
+---Called on every user edit and on InsertLeave.
 ---@param session AirtableSession
 function M.changed(session)
 	M.refresh_status(session)
@@ -256,11 +263,17 @@ function M.changed(session)
 		session.timer = assert(vim.uv.new_timer())
 	end
 	session.timer:stop()
+	if typing(session) then
+		return
+	end
 	session.timer:start(
 		opts.debounce_ms,
 		0,
 		vim.schedule_wrap(function()
-			M.flush(session)
+			-- Insert mode entered after a normal-mode edit: InsertLeave restarts the timer.
+			if not typing(session) then
+				M.flush(session)
+			end
 		end)
 	)
 end

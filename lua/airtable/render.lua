@@ -3,11 +3,9 @@
 -- touches a buffer itself; see `apply_extmarks` and `airtable.regions` for that.
 
 local config = require("airtable.config")
-local api = require("airtable.api")
+local format = require("airtable.format")
 local style = require("airtable.style")
-local colors = require("airtable.colors")
-local bubble = require("airtable.bubble")
-local format_field = api.format_field
+local ui = require("airtable.ui")
 
 local M = {}
 
@@ -72,46 +70,43 @@ function M.border_hl(field)
 		return LEFT_BORDER_HL
 	end
 	local s = config.options.buffer.style
-	local color = (s and s.editable_section_border_color) or DEFAULT_EDITABLE_BORDER_COLOR
-	return colors.create_foreground_highlight(color)
+	return ui.fg((s and s.editable_section_border_color) or DEFAULT_EDITABLE_BORDER_COLOR)
 end
 
 local function heading_for(key)
 	return key:sub(1, 1):upper() .. key:sub(2)
 end
 
+---@param info AirtableFieldInfo?
+---@return table<string, string> choice name -> Airtable color name
+local function choice_colors(info)
+	local colors = {}
+	for _, choice in ipairs(info and info.choices or {}) do
+		colors[choice.name] = choice.color
+	end
+	return colors
+end
+
+---One pill per value, colored like the choice in Airtable.
 ---@param heading string
----@param text string
+---@param values string[]
+---@param info AirtableFieldInfo?
 ---@param border string
 ---@param border_hl string
 ---@return { [1]: string, [2]: string }[]
-local function pill_line_chunks(heading, text, border, border_hl)
-	if text == M.EMPTY then
-		return { { border, border_hl }, { heading .. ": ", "Title" }, { text, "Comment" } }
+local function pill_line_chunks(heading, values, info, border, border_hl)
+	if #values == 0 then
+		return { { border, border_hl }, { heading .. ": ", "Title" }, { M.EMPTY, "Comment" } }
 	end
-
-	local ok, chunks = pcall(function()
-		local hex = colors.color_for_value(text)
-		local pill_chunks = bubble.make_bubble(text, hex)
-		local result = { { border, border_hl }, { heading .. " ", "Title" } }
-		vim.list_extend(result, pill_chunks)
-		return result
-	end)
-	if ok then
-		return chunks
-	end
-	return { { border, border_hl }, { heading .. ": " .. text, "Normal" } }
-end
-
-local function display_text(raw_value, date_format, default_mode)
-	local text = format_field(raw_value)
-	if text ~= "" then
-		local mode = date_format or (api.looks_like_date(text) and default_mode or nil)
-		if mode then
-			text = api.format_date(text, mode)
+	local colors = choice_colors(info)
+	local chunks = { { border, border_hl }, { heading .. " ", "Title" } }
+	for i, value in ipairs(values) do
+		if i > 1 then
+			table.insert(chunks, { " " })
 		end
+		vim.list_extend(chunks, ui.pill(value, style.value_color(colors[value], value)))
 	end
-	return text
+	return chunks
 end
 
 local function border_mark(row, border, border_hl)
@@ -123,17 +118,22 @@ local function border_mark(row, border, border_hl)
 end
 
 ---@param record AirtableRecord
----@param opts { exclude: table<string, boolean>?, skip_missing: boolean?, editable: boolean?, field_types: table<string, string>?, values: table<string, string>? }?
+---@param opts { exclude: table<string, boolean>?, skip_missing: boolean?, editable: boolean?, schema: table<string, AirtableFieldInfo>?, values: table<string, string>? }?
 ---  editable: produce editable regions for `type = "text"` buffer.editable fields.
----  field_types: field name -> Airtable type, used to reject non-text fields and to
----    detect single-line fields. Unknown types are treated as multi-line text.
+---  schema: the table's fields (api.get_fields), to reject non-text fields, detect
+---    single-line ones and color select values. Unknown fields are treated as
+---    multi-line text.
 ---  values: field name -> buffer text overriding the record's value (unsaved edits).
 ---@return AirtableLayout
 function M.layout(record, opts)
 	opts = opts or {}
 	local exclude = opts.exclude or {}
 	local values = opts.values or {}
-	local field_types = opts.field_types or {}
+	local schema = opts.schema or {}
+	local field_types = {}
+	for name, info in pairs(schema) do
+		field_types[name] = info.type
+	end
 	local fields = config.options.buffer.fields
 
 	local lines, extmarks, regions, sections = {}, {}, {}, {}
@@ -153,7 +153,6 @@ function M.layout(record, opts)
 		table.insert(regions, spec)
 	end
 
-	-- Title (H1) --------------------------------------------------------------------
 	local title_entry
 	for _, entry in ipairs(fields) do
 		if config.is_title_key(entry.key) then
@@ -164,7 +163,7 @@ function M.layout(record, opts)
 	table.insert(sections, { key = title_entry and title_entry.key or "title", row = 0 })
 
 	if title_entry and is_inline(title_entry.field) then
-		local baseline = (format_field(record.fields[title_entry.field]):gsub("\n", " "))
+		local baseline = (format.field(record.fields[title_entry.field]):gsub("\n", " "))
 		local text = ((values[title_entry.field] or baseline):gsub("\n", " "))
 		lines = { "# " .. text, "" }
 		add_region(title_entry, {
@@ -178,7 +177,7 @@ function M.layout(record, opts)
 			placeholder = M.UNTITLED,
 		})
 	else
-		local title = title_entry and display_text(record.fields[title_entry.field], title_entry.date_format, nil) or ""
+		local title = title_entry and format.display(record.fields[title_entry.field], title_entry.date_format, nil) or ""
 		if title == "" then
 			title = M.UNTITLED
 		end
@@ -193,7 +192,6 @@ function M.layout(record, opts)
 		})
 	end
 
-	-- Other sections ----------------------------------------------------------------
 	for _, entry in ipairs(fields) do
 		local key = entry.key
 		local field = entry.field
@@ -213,7 +211,7 @@ function M.layout(record, opts)
 		table.insert(sections, { key = key, row = #lines })
 
 		if is_inline(field) then
-			local baseline = format_field(raw_value)
+			local baseline = format.field(raw_value)
 			local single_line = M.SINGLE_LINE_TYPES[field_types[field] or ""] == true
 			local text = values[field] or baseline
 			if single_line then
@@ -271,7 +269,7 @@ function M.layout(record, opts)
 			goto continue
 		end
 
-		local text = display_text(raw_value, entry.date_format, "datetime")
+		local text = format.display(raw_value, entry.date_format, "datetime")
 		if text == "" then
 			text = M.EMPTY
 		end
@@ -282,7 +280,18 @@ function M.layout(record, opts)
 			table.insert(extmarks, {
 				line = #lines - 1,
 				col = 0,
-				opts = { virt_text = pill_line_chunks(heading, text, border, border_hl), virt_text_pos = "overlay" },
+				opts = {
+					virt_text = pill_line_chunks(
+						heading,
+						vim.tbl_map(function(value)
+							return format.display(value, entry.date_format, "datetime")
+						end, format.values(raw_value)),
+						schema[field],
+						border,
+						border_hl
+					),
+					virt_text_pos = "overlay",
+				},
 			})
 			table.insert(lines, "")
 		elseif section_style == "heading" then

@@ -3,9 +3,7 @@
 ---@field value string|string[] "any of these" (OR) if a list
 ---@field only boolean? Exact match instead of the default contains/FIND match
 ---@field by 'email'? Match a collaborator field's exact email instead of its display
----  name. Airtable's formula engine can't see a collaborator's email, so this condition
----  is applied client-side after fetching (can't be combined with a formula-only picker
----  that has zero other conditions to fall back to "list everything" for the API call).
+---  name. Airtable's formulas can't see emails, so this one is applied after fetching.
 
 ---@class AirtableSort
 ---@field field string
@@ -19,7 +17,7 @@
 ---@field field string
 ---@field hl string|AirtableResultSectionColorRule[]|nil Group name, hex color, or
 ---  per-value color rules. Defaults by position if omitted.
----@field date_format 'datetime'|'date'|'time'|'short_date'|nil
+---@field date_format AirtableDateFormat?
 
 ---@class AirtablePrefixIcon
 ---@field icon string
@@ -32,6 +30,9 @@
 ---@field result_line AirtableResultSection[]
 ---@field result_line_prefix {[1]: string|AirtablePrefixIcon, [2]: AirtableFilterCondition}[]?
 ---  First matching condition's icon is prepended to the result line.
+---@field icon string? In the launcher menu (`require("airtable").menu()`)
+---@field color string? Hex color of its launcher row
+---@field desc string? Dimmed after its name in the launcher
 
 ---@class AirtableEditableField
 ---@field field string Must match a `buffer.fields` entry's `field`
@@ -47,7 +48,7 @@
 ---@field key string Drives default styling (see `airtable.style.classify`).
 ---  `"title"` (any case) is special: rendered as the H1 heading.
 ---@field field string
----@field date_format 'datetime'|'date'|'time'|'short_date'|nil
+---@field date_format AirtableDateFormat?
 
 ---@class AirtableBufferStyle
 ---@field section_border_character string? Left border character for plain-style
@@ -80,6 +81,7 @@
 ---@field default_filter string Picker opened by `open()` with no argument
 ---@field page_size integer
 ---@field date_formats AirtableDateFormats?
+---@field menu { border_color: string? }?
 
 local M = {}
 
@@ -107,6 +109,7 @@ local defaults = {
 	},
 	default_filter = "All records",
 	page_size = 20,
+	menu = { border_color = "#FCB400" },
 }
 
 ---@type AirtableConfig
@@ -205,8 +208,8 @@ function M.matches_condition(record, condition)
 		return email_matches(raw_value, condition.value)
 	end
 
-	local format_field = require("airtable.api").format_field
-	local actual_text = format_field(record.fields[condition.field])
+	-- Required here: airtable.format requires this module.
+	local actual_text = require("airtable.format").field(record.fields[condition.field])
 
 	if type(condition.value) == "table" then
 		for _, v in ipairs(condition.value) do
@@ -256,6 +259,25 @@ function M.resolve_prefix_icon(record, picker)
 	return ""
 end
 
+local DATE_FORMATS = { "datetime", "date", "time", "short_date", "relative" }
+
+---@param where string
+---@param date_format any
+local function check_date_format(where, date_format)
+	if date_format and not vim.tbl_contains(DATE_FORMATS, date_format) then
+		notify(
+			"Config Error",
+			string.format(
+				'%s has invalid date_format "%s" (expected one of: %s)',
+				where,
+				tostring(date_format),
+				table.concat(DATE_FORMATS, ", ")
+			),
+			vim.log.levels.ERROR
+		)
+	end
+end
+
 function M.setup(opts)
 	opts = opts or {}
 	M.options = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts)
@@ -303,18 +325,13 @@ function M.setup(opts)
 				vim.log.levels.ERROR
 			)
 		end
-		if
-			buffer_field.date_format
-			and not vim.tbl_contains({ "datetime", "date", "time", "short_date" }, buffer_field.date_format)
-		then
-			notify(
-				"Config Error",
-				string.format(
-					'"buffer.fields" entry "%s" has invalid date_format "%s" (expected "datetime", "date", "time", or "short_date")',
-					tostring(buffer_field.key),
-					tostring(buffer_field.date_format)
-				),
-				vim.log.levels.ERROR
+		check_date_format(string.format('"buffer.fields" entry "%s"', tostring(buffer_field.key)), buffer_field.date_format)
+	end
+	for _, picker in ipairs(M.options.pickers) do
+		for _, section in ipairs(picker.result_line or {}) do
+			check_date_format(
+				string.format('picker "%s" result_line "%s"', tostring(picker.name), tostring(section.field)),
+				section.date_format
 			)
 		end
 	end
@@ -407,7 +424,6 @@ function M.editable_entry(field)
 	return nil
 end
 
--- Fields edited directly in the record buffer (vs. through a picker).
 ---@param field string
 ---@return boolean
 function M.is_inline_editable(field)

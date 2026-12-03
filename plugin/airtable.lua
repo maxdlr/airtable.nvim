@@ -13,6 +13,12 @@ end, {
 	end,
 })
 
+vim.api.nvim_create_user_command("AirtableMenu", function()
+	require("airtable").menu()
+end, {
+	desc = "Airtable launcher: every picker, then Resume",
+})
+
 vim.api.nvim_create_user_command("AirtableResume", function()
 	require("airtable").resume()
 end, {

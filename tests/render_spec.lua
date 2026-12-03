@@ -70,7 +70,7 @@ describe("render.layout", function()
 	describe("editable", function()
 		local layout
 		before_each(function()
-			layout = render.layout(record, { editable = true, field_types = helpers.FIELD_TYPES })
+			layout = render.layout(record, { editable = true, schema = helpers.SCHEMA })
 		end)
 
 		it("makes the title an inline single-line region after '# '", function()
@@ -119,7 +119,7 @@ describe("render.layout", function()
 
 		it("does not make a text-configured field editable if the schema says it isn't text", function()
 			local types = vim.tbl_extend("force", helpers.FIELD_TYPES, { Description = "multipleAttachments" })
-			local l = render.layout(record, { editable = true, field_types = types })
+			local l = render.layout(record, { editable = true, schema = helpers.schema(types) })
 			assert.is_nil(region_for(l, "Description"))
 		end)
 
@@ -133,7 +133,7 @@ describe("render.layout", function()
 		it("overrides record values with `values`, keeping the record's baseline", function()
 			local l = render.layout(record, {
 				editable = true,
-				field_types = helpers.FIELD_TYPES,
+				schema = helpers.SCHEMA,
 				values = { Description = "edited\nthree\nlines" },
 			})
 			local description = region_for(l, "Description")
@@ -145,7 +145,7 @@ describe("render.layout", function()
 		it("joins line breaks in single-line fields", function()
 			local l = render.layout(record, {
 				editable = true,
-				field_types = helpers.FIELD_TYPES,
+				schema = helpers.SCHEMA,
 				values = { Title = "a\nb" },
 			})
 			assert.are.equal("# a b", l.lines[1])
@@ -168,7 +168,7 @@ describe("render.layout", function()
 			},
 		})
 		local rec = helpers.record({ Titre = "Simulateur Retraite", ["Created By"] = "Maxime" })
-		local l = render.layout(rec, { editable = true, field_types = { Titre = "singleLineText" } })
+		local l = render.layout(rec, { editable = true, schema = helpers.schema({ Titre = "singleLineText" }) })
 		assert.are.equal("# Simulateur Retraite", l.lines[1])
 		assert.are.equal("Titre", l.regions[1].field)
 		assert.are.equal(1, #l.regions)
@@ -187,7 +187,7 @@ describe("render.layout", function()
 		})
 		local l = render.layout(helpers.record({ Title = "T", Name = "Alpha" }), {
 			editable = true,
-			field_types = { Name = "singleLineText" },
+			schema = helpers.schema({ Name = "singleLineText" }),
 		})
 		assert.are.equal("Ticket_name: Alpha", l.lines[4])
 		local name = l.regions[1]
@@ -210,7 +210,7 @@ describe("render.layout", function()
 			},
 		})
 		local rec = helpers.record({ Title = "T", Name = "Alpha", Ref = "R-1", App = "Web" })
-		local l = render.layout(rec, { editable = true, field_types = { Name = "singleLineText" } })
+		local l = render.layout(rec, { editable = true, schema = helpers.schema({ Name = "singleLineText" }) })
 		local editable_hl = render.border_hl("Name")
 		assert.are_not.equal("Comment", editable_hl)
 

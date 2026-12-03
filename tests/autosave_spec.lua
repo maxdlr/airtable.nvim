@@ -6,7 +6,7 @@ local autosave = require("airtable.autosave")
 
 local function new_session()
 	local record = helpers.record({ Title = "Fix login", Description = "Line 1", Estimate = 3 })
-	local layout = render.layout(record, { editable = true, field_types = helpers.FIELD_TYPES })
+	local layout = render.layout(record, { editable = true, schema = helpers.SCHEMA })
 	local buf = vim.api.nvim_create_buf(false, true)
 	vim.bo[buf].buftype = "acwrite" -- like the real record buffer; nofile can't be 'modified'
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, layout.lines)
@@ -201,5 +201,31 @@ describe("autosave", function()
 		assert.are.equal(0, #calls)
 		autosave.flush_sync(session)
 		assert.are.equal(1, #calls)
+	end)
+
+	-- Real insert mode blocks the headless runner: the mode is stubbed instead.
+	it("waits for insert mode to end before saving", function()
+		vim.api.nvim_set_current_buf(session.buf)
+		local mode = "i"
+		local restore_mode = helpers.stub(vim.api, {
+			nvim_get_mode = function()
+				return { mode = mode, blocking = false }
+			end,
+		})
+		local ok, err = pcall(function()
+			type_into(session, "Title", "Typing")
+			vim.wait(80)
+			assert.are.equal(0, #calls)
+			assert.are.equal("dirty", session.status)
+
+			mode = "n"
+			autosave.changed(session)
+			assert.is_true(helpers.wait_for(function()
+				return #calls == 1
+			end))
+			assert.are.same({ Title = "Typing" }, calls[1].fields)
+		end)
+		restore_mode()
+		assert(ok, err)
 	end)
 end)

@@ -1,79 +1,112 @@
-local api = require("airtable.api")
-local notify = require("airtable.notify").notify
+-- Editing a field outside the record buffer: select fields from their choices, text
+-- fields the buffer doesn't show in a compose float.
 
--- Picker-based editing, for select fields. Text fields are edited directly in the
--- record buffer (see airtable.view).
+local api = require("airtable.api")
+local autosave = require("airtable.autosave")
+local compose = require("airtable.compose")
+local format = require("airtable.format")
+local menu = require("airtable.menu")
+local notify = require("airtable.notify")
+local render = require("airtable.render")
+local style = require("airtable.style")
 
 local M = {}
 
----@param on_closed? fun() Called once the picker closes, whether confirmed or cancelled.
-function M.edit_select(record_id, field, on_updated, on_closed)
-	api.get_field_choices(field, function(choices, err)
+---@param entry AirtableEditableField
+---@param action fun()
+---@return AirtableMenuItem
+function M.item(entry, action)
+	local select = entry.type == "select"
+	return {
+		icon = select and style.ICONS.edit_select or style.ICONS.edit_text,
+		label = entry.name or (select and (entry.field .. "…") or ("Edit " .. entry.field)),
+		color = style.MENU.edit,
+		action = action,
+	}
+end
+
+---@param record_id string
+---@param fields table<string, any>
+---@param summary string
+---@param on_updated fun(record: AirtableRecord)
+---@param done fun(ok: boolean)?
+local function update(record_id, fields, summary, on_updated, done)
+	api.update_record(record_id, fields, function(record, err)
+		if done then
+			done(err == nil)
+		end
 		if err then
-			notify(err.category, err.message, vim.log.levels.ERROR)
+			notify.error(err)
 			return
 		end
-		if #choices == 0 then
-			notify("No Choices", string.format('field "%s" has no configured choices', field), vim.log.levels.INFO)
+		notify.notify("Updated", summary, vim.log.levels.INFO, { id = notify.LOADING_ID })
+		on_updated(record)
+	end)
+end
+
+---Picks from the field's choices, colored like in Airtable, the current value(s)
+---preselected; several at once on a multiple select.
+---@param record AirtableRecord
+---@param field string
+---@param on_updated fun(record: AirtableRecord)
+---@param on_closed fun()? once the picker is gone, whether a value was picked or not
+function M.select(record, field, on_updated, on_closed)
+	api.get_fields(function(fields, err)
+		if err then
+			notify.error(err)
 			return
 		end
-
-		local title = " " .. field
-		local longest = #title
-		for _, choice in ipairs(choices) do
-			longest = math.max(longest, #choice)
+		local info = fields[field]
+		if not info then
+			notify.notify("Config Error", string.format('field "%s" not found', field), vim.log.levels.ERROR)
+			return
 		end
-		-- Padding for borders; capped so short/long choice lists both look reasonable.
-		local width = math.max(30, math.min(80, longest + 10))
-		local height = math.max(5, math.min(15, #choices + 3))
-
-		local items = {}
-		for _, choice in ipairs(choices) do
-			table.insert(items, { text = choice })
+		if not info.choices or #info.choices == 0 then
+			notify.notify("No Choices", string.format('field "%s" has no choices to pick from', field), vim.log.levels.INFO)
+			return
 		end
+		local multi = info.type == "multipleSelects"
+		local choices = vim.tbl_map(function(choice)
+			return { value = choice.name, color = style.value_color(choice.color, choice.name) }
+		end, info.choices)
 
-		Snacks.picker.pick({
-			title = title,
-			items = items,
-			format = function(item)
-				return { { item.text, "Normal" } }
-			end,
-			layout = {
-				preset = "select",
-				layout = { width = width, min_width = width, max_width = width, max_height = height },
-			},
-			on_show = function(picker)
-				-- Retries startinsert until the input window is actually focused, since a
-				-- single call can race with a parent picker's close() and get dropped.
-				local attempts = 0
-				local function try_insert()
-					attempts = attempts + 1
-					if not picker.input or not picker.input.win:valid() then
-						return
-					end
-					if vim.api.nvim_get_current_win() == picker.input.win.win then
-						vim.cmd("startinsert!")
-					elseif attempts < 10 then
-						vim.defer_fn(try_insert, 20)
-					end
-				end
-				vim.schedule(try_insert)
-			end,
+		menu.choose(field, choices, {
+			multi = multi,
+			selected = format.values(record.fields[field]),
 			on_close = on_closed,
-			confirm = function(picker, item)
-				picker:close()
-				if not item then
+		}, function(values)
+			if not multi and #values == 0 then
+				return
+			end
+			local value = multi and values or values[1]
+			local summary = string.format('%s set to "%s"', field, table.concat(values, ", "))
+			update(record.id, { [field] = value }, summary, on_updated)
+		end)
+	end)
+end
+
+---@param record AirtableRecord
+---@param field string
+---@param on_updated fun(record: AirtableRecord)
+function M.text(record, field, on_updated)
+	api.get_fields(function(fields)
+		local field_type = fields and fields[field] and fields[field].type
+		local single_line = render.SINGLE_LINE_TYPES[field_type or ""] == true
+		compose.open({
+			key = record.id .. ":" .. field,
+			title = field,
+			lines = vim.split(format.field(record.fields[field]), "\n", { plain = true }),
+			save = function(text, done)
+				if single_line then
+					text = text:gsub("\n", " ")
+				end
+				local value, coerce_err = autosave.coerce({ field = field, field_type = field_type }, text)
+				if coerce_err then
+					notify.notify("Invalid Value", coerce_err, vim.log.levels.ERROR)
+					done(false)
 					return
 				end
-
-				api.update_record(record_id, { [field] = item.text }, function(record, update_err)
-					if update_err then
-						notify(update_err.category, update_err.message, vim.log.levels.ERROR)
-						return
-					end
-					notify("Updated", string.format('%s set to "%s"', field, item.text), vim.log.levels.INFO)
-					on_updated(record)
-				end)
+				update(record.id, { [field] = value }, field .. " saved", on_updated, done)
 			end,
 		})
 	end)

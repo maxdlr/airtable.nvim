@@ -16,8 +16,6 @@ end
 function M.open(picker_name)
 	local picker = config.get_picker(picker_name)
 	if not picker then
-		-- config.get_picker already notified the specific reason (unknown name vs.
-		-- malformed filter) via config.lua's own error path.
 		return
 	end
 
@@ -30,6 +28,11 @@ function M.open(picker_name)
 			callback(config.filter_records(records, picker), nil)
 		end)
 	end)
+end
+
+---The launcher: every picker (with its `icon`, `color`, `desc`), then Resume.
+function M.menu()
+	require("airtable.launcher").open()
 end
 
 function M.resume()

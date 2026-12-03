@@ -1,8 +1,14 @@
-local config = require("airtable.config")
-local view = require("airtable.view")
+local actions = require("airtable.actions")
 local api = require("airtable.api")
+local config = require("airtable.config")
+local edit = require("airtable.edit")
+local format = require("airtable.format")
+local menu = require("airtable.menu")
+local notify = require("airtable.notify")
 local render = require("airtable.render")
-local format_field = api.format_field
+local style = require("airtable.style")
+local ui = require("airtable.ui")
+local view = require("airtable.view")
 
 local M = {}
 
@@ -11,8 +17,6 @@ local DEFAULT_HL_BY_POSITION = {
 	"SnacksPickerSpecial",
 }
 local DEFAULT_HL_FALLBACK = "SnacksPickerComment"
-
-local hex_hl_cache = {}
 
 ---@param hl string|{value: string, color: string}[]|nil
 ---@param position integer
@@ -32,25 +36,13 @@ local function resolve_hl(hl, position, text)
 		return DEFAULT_HL_BY_POSITION[position] or DEFAULT_HL_FALLBACK
 	end
 
-	if not hl:match("^#%x%x%x%x%x%x$") then
-		return hl
-	end
-
-	local cached = hex_hl_cache[hl]
-	if cached then
-		return cached
-	end
-
-	local group = "AirtableColor" .. hl:sub(2)
-	vim.api.nvim_set_hl(0, group, { fg = hl })
-	hex_hl_cache[hl] = group
-	return group
+	return ui.fg(hl)
 end
 
 local function ordinal_text(record, result_line)
 	local parts = {}
 	for _, section in ipairs(result_line) do
-		local text = format_field(record.fields[section.field])
+		local text = format.field(record.fields[section.field])
 		if text ~= "" then
 			table.insert(parts, text)
 		end
@@ -63,7 +55,7 @@ local DEEP_SEARCH_PREFIX = "--"
 local function deep_search_text(record)
 	local parts = {}
 	for _, entry in ipairs(config.options.buffer.fields) do
-		local text = format_field(record.fields[entry.field])
+		local text = format.field(record.fields[entry.field])
 		if text ~= "" then
 			table.insert(parts, text)
 		end
@@ -114,13 +106,7 @@ local function make_display(record, picker)
 	end
 
 	for i, section in ipairs(picker.result_line) do
-		local text = format_field(record.fields[section.field])
-		if text ~= "" then
-			local mode = section.date_format or (api.looks_like_date(text) and "date" or nil)
-			if mode then
-				text = api.format_date(text, mode)
-			end
-		end
+		local text = format.display(record.fields[section.field], section.date_format, "date")
 		if text == "" then
 			text = "—"
 		end
@@ -155,13 +141,14 @@ end
 local PREVIEW_NS = vim.api.nvim_create_namespace("airtable_preview")
 
 ---@param result_line AirtableResultSection[]
+---@param schema fun(): table<string, AirtableFieldInfo>? once loaded, to color select values
 ---@return fun(ctx: snacks.picker.preview.ctx)
-local function make_previewer(result_line)
+local function make_previewer(result_line, schema)
 	local exclude = buffer_keys_shown_in_result_line(result_line)
 
 	return function(ctx)
 		ctx.preview:reset()
-		local layout = render.layout(ctx.item.record, { exclude = exclude, skip_missing = true })
+		local layout = render.layout(ctx.item.record, { exclude = exclude, skip_missing = true, schema = schema() })
 		ctx.preview:set_lines(layout.lines)
 		ctx.preview:set_title("Preview")
 		vim.bo[ctx.buf].filetype = "markdown"
@@ -187,75 +174,68 @@ local function apply_updated_record(snacks_picker, item, updated_record)
 	snacks_picker.list:update({ force = true })
 end
 
+---@param field string
+---@return boolean
+local function shown_in_buffer(field)
+	for _, entry in ipairs(config.options.buffer.fields) do
+		if entry.field == field then
+			return true
+		end
+	end
+	return false
+end
+
 -- All actions but opening the record buffer keep the list open and refocus it after.
 ---@param snacks_picker snacks.Picker
 ---@param item snacks.picker.Item
 local function open_record_action_menu(snacks_picker, item)
 	local record = item.record
-	local notify = require("airtable.notify").notify
-	local honcho = require("honcho")
 
 	local function refocus()
 		if snacks_picker and not snacks_picker.closed then
 			snacks_picker:focus()
 		end
 	end
+	local function updated(updated_record)
+		apply_updated_record(snacks_picker, item, updated_record)
+		refocus()
+	end
 
-	local commands = {
+	local record_actions = actions.record_actions(record.id, refocus)
+	local items = {
 		{
-			label = "Open record in buffer",
+			icon = style.ICONS.record,
+			label = "Open record",
+			color = style.MENU.navigate,
+			desc = "in a buffer",
 			action = function()
 				snacks_picker:close()
 				view.open(record.id)
 			end,
 		},
-		{
-			label = "Open record in browser",
-			action = function()
-				api.record_url(record.id, function(url, err)
-					if err then
-						notify(err.category, err.message, vim.log.levels.ERROR)
-						return
-					end
-					vim.ui.open(url)
-					refocus()
-				end)
-			end,
-		},
-		{
-			label = "Copy URL",
-			action = function()
-				api.record_url(record.id, function(url, err)
-					if err then
-						notify(err.category, err.message, vim.log.levels.ERROR)
-						return
-					end
-					vim.fn.setreg("+", url)
-					notify("Copied", "record URL copied to clipboard", vim.log.levels.INFO)
-					refocus()
-				end)
-			end,
-		},
+		record_actions.browser,
+		record_actions.copy_url,
+		record_actions.comments,
 	}
 
-	for _, entry in ipairs(config.options.buffer.editable or {}) do
-		table.insert(commands, {
-			label = entry.name or (" " .. entry.field),
-			action = function()
-				if entry.type == "select" then
-					require("airtable.edit").edit_select(record.id, entry.field, function(updated_record)
-						apply_updated_record(snacks_picker, item, updated_record)
-					end, refocus)
-				else
-					-- Text fields are edited in the record buffer itself.
-					snacks_picker:close()
-					view.open(record.id, { focus_field = entry.field })
-				end
-			end,
-		})
+	local editable = config.options.buffer.editable or {}
+	if #editable > 0 then
+		table.insert(items, menu.separator("edit"))
+	end
+	for _, entry in ipairs(editable) do
+		table.insert(items, edit.item(entry, function()
+			if entry.type == "select" then
+				edit.select(record, entry.field, updated, refocus)
+			elseif shown_in_buffer(entry.field) then
+				snacks_picker:close()
+				view.open(record.id, { focus_field = entry.field })
+			else
+				edit.text(record, entry.field, updated)
+			end
+		end))
 	end
 
-	honcho.honcho_picker("Record actions", commands)()
+	menu.open(actions.menu_title(record), items, { on_close = refocus })
 end
 
 ---@return { close: fun() }
@@ -315,9 +295,12 @@ end
 ---@param picker AirtablePicker
 ---@param fetch_records fun(callback: fun(records: AirtableRecord[]?, err: AirtableError?))
 function M.pick(picker, fetch_records)
-	local notify = require("airtable.notify").notify
 	local snacks_picker ---@type snacks.Picker?
 	local loading_modal = show_loading_modal()
+	local schema
+	api.get_fields(function(fields)
+		schema = fields
+	end)
 
 	snacks_picker = Snacks.picker.pick({
 		title = picker.name,
@@ -327,7 +310,9 @@ function M.pick(picker, fetch_records)
 		format = function(item)
 			return make_display(item.record, picker)
 		end,
-		preview = make_previewer(picker.result_line),
+		preview = make_previewer(picker.result_line, function()
+			return schema
+		end),
 		finder = function(_, _)
 			return function(cb)
 				-- Bridges fetch_records's async callback into Snacks' coroutine-based
@@ -339,9 +324,9 @@ function M.pick(picker, fetch_records)
 				fetch_records(function(records, err)
 					loading_modal.close()
 					if err then
-						notify(err.category, err.message, vim.log.levels.ERROR)
+						notify.error(err)
 					elseif #records == 0 then
-						notify(
+						notify.notify(
 							"No Records",
 							string.format('no records for picker "%s"', picker.name),
 							vim.log.levels.INFO

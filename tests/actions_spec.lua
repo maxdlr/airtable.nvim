@@ -1,0 +1,192 @@
+local helpers = require("tests.helpers")
+local actions = require("airtable.actions")
+local api = require("airtable.api")
+local compose = require("airtable.compose")
+local launcher = require("airtable.launcher")
+local menu = require("airtable.menu")
+local view = require("airtable.view")
+
+local function labels(items)
+	return vim.tbl_map(function(i)
+		return i.label
+	end, items)
+end
+
+local function count(list, value)
+	return #vim.tbl_filter(function(v)
+		return v == value
+	end, list)
+end
+
+describe("record buffer menu", function()
+	local session, restores, server, updates, chose, schema
+
+	local function goto_text(text)
+		local lines = vim.api.nvim_buf_get_lines(session.buf, 0, -1, false)
+		local row = helpers.find_row(lines, text)
+		vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+	end
+	local function goto_row(row)
+		vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+	end
+
+	before_each(function()
+		helpers.setup()
+		local _, restore_notify = helpers.capture_notifications()
+		compose._reset()
+		updates, chose, schema = {}, nil, vim.deepcopy(helpers.SCHEMA)
+		server = helpers.record({
+			Title = "Fix login",
+			Status = "Todo",
+			Description = "Line 1\nLine 2",
+			["PR link"] = "https://github.com/o/r/pull/1",
+			Estimate = 3,
+		})
+		restores = {
+			restore_notify,
+			helpers.stub(api, {
+				get_fields = function(cb)
+					cb(schema, nil)
+				end,
+				get_record = function(_, cb)
+					cb(vim.deepcopy(server), nil)
+				end,
+				update_record = function(_, fields, cb)
+					table.insert(updates, fields)
+					server.fields = vim.tbl_extend("force", server.fields, fields)
+					if cb then
+						cb(vim.deepcopy(server), nil)
+						return
+					end
+					return vim.deepcopy(server), nil
+				end,
+			}),
+			helpers.stub(menu, {
+				choose = function(title, choices, opts, on_done)
+					chose = { title = title, choices = choices, opts = opts }
+					on_done(chose.answer or { "Done" })
+				end,
+			}),
+		}
+		view.open("recTEST1")
+		helpers.wait_for(function()
+			return view.session(vim.api.nvim_get_current_buf()) ~= nil
+		end)
+		session = view.session(vim.api.nvim_get_current_buf())
+	end)
+
+	after_each(function()
+		vim.cmd("stopinsert")
+		for _, win in ipairs(vim.api.nvim_list_wins()) do
+			if vim.api.nvim_win_get_config(win).relative ~= "" then
+				vim.api.nvim_win_close(win, true)
+			end
+		end
+		if vim.api.nvim_buf_is_valid(session.buf) then
+			vim.api.nvim_buf_delete(session.buf, { force = true })
+		end
+		for i = #restores, 1, -1 do
+			restores[i]()
+		end
+	end)
+
+	it("leads with the field under the cursor, without repeating it in its group", function()
+		goto_text("Line 1")
+		local l = labels(actions.buffer_items(session))
+		assert.same({ "Edit Description", "Copy Description", "─────────── record" }, vim.list_slice(l, 1, 3))
+		assert.equals(1, count(l, "Edit Description"))
+
+		goto_row(3)
+		l = labels(actions.buffer_items(session))
+		assert.same({ "Status…", "Copy Status" }, vim.list_slice(l, 1, 2))
+		assert.equals(1, count(l, "Status…"))
+	end)
+
+	it("offers to open a link in the field under the cursor", function()
+		goto_text("https://github.com/o/r/pull/1")
+		local items = actions.buffer_items(session)
+		assert.same({ "Edit PR link", "Open link", "Copy PR link" }, vim.list_slice(labels(items), 1, 3))
+		assert.equals("https://github.com/o/r/pull/1", items[2].desc)
+	end)
+
+	it("hands K on a link to prs.nvim's PR hover, when it's installed", function()
+		local K = vim.fn.maparg("K", "n", false, true).callback
+		assert.equals("K", K())
+
+		local hovered = 0
+		package.loaded["prs.hover"] = {
+			at_cursor = function()
+				hovered = hovered + 1
+				return vim.api.nvim_get_current_line():find("/pull/", 1, true) ~= nil
+			end,
+		}
+		local ok, err = pcall(function()
+			goto_text("https://github.com/o/r/pull/1")
+			assert.equals("", K())
+			goto_text("## Notes")
+			assert.equals("K", K())
+			assert.equals(2, hovered)
+		end)
+		package.loaded["prs.hover"] = nil
+		assert(ok, err)
+	end)
+
+	it("starts with the record's actions on an empty read-only field", function()
+		goto_text("## Notes")
+		assert.equals("Open in browser", labels(actions.buffer_items(session))[1])
+	end)
+
+	it("picks a select value from its colored choices, current one preselected", function()
+		goto_row(3)
+		actions.buffer_items(session)[1].action()
+		assert.equals("Status", chose.title)
+		assert.same({ "Todo" }, chose.opts.selected)
+		assert.is_false(chose.opts.multi)
+		assert.equals("#F82B60", chose.choices[1].color)
+		assert.same({ { Status = "Done" } }, updates)
+	end)
+
+	it("sends every value of a multiple select", function()
+		schema.Status.type = "multipleSelects"
+		server.fields.Status = { "Todo" }
+		goto_row(3)
+		actions.buffer_items(session)[1].action()
+		assert.is_true(chose.opts.multi)
+		assert.same({ { Status = { "Done" } } }, updates)
+	end)
+
+	it("edits a text field the buffer doesn't show in a float, <C-CR> saving it", function()
+		local editable = vim.deepcopy(require("airtable.config").options.buffer.editable)
+		table.insert(editable, { field = "Hours", type = "text" })
+		helpers.setup({ buffer = { editable = editable } })
+		schema.Hours = { type = "number" }
+		session.record.fields.Hours = 2
+		goto_text("## Notes")
+		local item = vim.tbl_filter(function(i)
+			return i.label == "Edit Hours"
+		end, actions.buffer_items(session))[1]
+		item.action()
+		assert.same({ "2" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+		vim.cmd("stopinsert")
+		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "4.5" })
+		vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(compose.SAVE_KEY, true, false, true), "xt", false)
+		assert.same({ { Hours = 4.5 } }, updates)
+		assert.equals(session.buf, vim.api.nvim_get_current_buf())
+	end)
+end)
+
+describe("launcher", function()
+	it("lists every picker with its own icon and color, then Resume", function()
+		helpers.setup({
+			default_filter = "Mine",
+			pickers = {
+				{ name = "Mine", result_line = { { field = "Title" } }, icon = "M", color = "#D1FF1B" },
+				{ name = "Everyone", result_line = { { field = "Title" } }, desc = "the team" },
+			},
+		})
+		local items = launcher.items()
+		assert.same({ "Mine", "Everyone", "─────────── more", "Resume" }, labels(items))
+		assert.same({ "M", "#D1FF1B", "default" }, { items[1].icon, items[1].color, items[1].desc })
+		assert.equals("the team", items[2].desc)
+	end)
+end)

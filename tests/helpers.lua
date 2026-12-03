@@ -18,6 +18,23 @@ M.FIELD_TYPES = {
 	Notes = "multilineText",
 }
 
+---@param types table<string, string> field name -> Airtable type
+---@return table<string, AirtableFieldInfo>
+function M.schema(types)
+	local schema = {}
+	for name, field_type in pairs(types) do
+		schema[name] = { type = field_type }
+	end
+	return schema
+end
+
+M.SCHEMA = M.schema(M.FIELD_TYPES)
+M.SCHEMA.Status.choices = {
+	{ name = "Todo", color = "redBright" },
+	{ name = "Doing", color = "yellowBright" },
+	{ name = "Done", color = "greenBright" },
+}
+
 -- Silences toasts and records them instead.
 function M.capture_notifications()
 	local notified = {}
@@ -65,6 +82,17 @@ function M.stub(mod, replacements)
 	return function()
 		for name, fn in pairs(originals) do
 			mod[name] = fn
+		end
+	end
+end
+
+---@param lines string[]
+---@param text string
+---@return integer? row 0-based, of the first line containing `text`
+function M.find_row(lines, text)
+	for i, line in ipairs(lines) do
+		if line:find(text, 1, true) then
+			return i - 1
 		end
 	end
 end
