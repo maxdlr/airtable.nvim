@@ -357,9 +357,18 @@ Inside a record buffer:
 | ------ | ----------------------------------------------------------------------------- |
 | `<CR>` | Actions, those about the field under the cursor first (see below)             |
 | `go`   | Open the URL under the cursor                                                 |
-| `K`    | On a GitHub PR link, with [prs.nvim](https://github.com/maxdlr/prs.nvim) installed: that PR's state, checks, reviewers and description in a float. Elsewhere: the usual `K`. |
 | `e`    | On a `select` field's section: pick a new value. Elsewhere: the usual motion. |
 | `:w`   | Save pending text edits now                                                   |
+
+**GitHub PR links.** With [prs.nvim](https://github.com/maxdlr/prs.nvim) installed, a
+record's links to GitHub pull requests get more keys. Without it, none of these exist.
+
+| Key  | Action                                                                                   |
+| ---- | ---------------------------------------------------------------------------------------- |
+| `K`  | That PR's state, branches, checks, reviewers and description in a float. Elsewhere: the usual `K`. |
+| `gb` | Open that PR in a prs.nvim buffer (`go` opens it in the browser)                         |
+
+The `<CR>` menu also offers *Open PR in a buffer* on a field holding a PR link.
 
 The `<CR>` menu starts with the field under the cursor: its edit action, *Open link*
 when its value holds a URL, and *Copy `<field>`*. Then the record's actions (open in

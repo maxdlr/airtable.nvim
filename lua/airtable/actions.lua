@@ -2,6 +2,7 @@ local api = require("airtable.api")
 local config = require("airtable.config")
 local edit = require("airtable.edit")
 local format = require("airtable.format")
+local github = require("airtable.github")
 local menu = require("airtable.menu")
 local notify = require("airtable.notify")
 local style = require("airtable.style")
@@ -110,7 +111,7 @@ local function groups()
 end
 
 ---The field under the cursor: its edit action (moved from its group), then opening a
----link in it and copying its value.
+---link in it (a GitHub PR also in prs.nvim) and copying its value.
 ---@param session AirtableSession
 ---@param actions table<string, AirtableMenuItem> taken from as they're used
 ---@return AirtableMenuItem[]
@@ -137,6 +138,18 @@ local function field_items(session, actions)
 				vim.ui.open(url)
 			end,
 		})
+		local repo, number = github.parse(url)
+		if repo then
+			table.insert(items, {
+				icon = style.ICONS.pull_request,
+				label = "Open PR in a buffer",
+				color = style.MENU.navigate,
+				desc = string.format("%s#%d", repo, number),
+				action = function()
+					github.open(repo, number)
+				end,
+			})
+		end
 	end
 	if text ~= "" then
 		table.insert(items, {

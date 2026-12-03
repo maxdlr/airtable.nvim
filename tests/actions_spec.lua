@@ -109,25 +109,60 @@ describe("record buffer menu", function()
 		assert.equals("https://github.com/o/r/pull/1", items[2].desc)
 	end)
 
-	it("hands K on a link to prs.nvim's PR hover, when it's installed", function()
-		local K = vim.fn.maparg("K", "n", false, true).callback
-		assert.equals("K", K())
+	it("shows nothing about GitHub PRs without prs.nvim", function()
+		assert.same({}, vim.fn.maparg("K", "n", false, true))
+		assert.same({}, vim.fn.maparg("gb", "n", false, true))
+		goto_text("https://github.com/o/r/pull/1")
+		assert.equals(0, count(labels(actions.buffer_items(session)), "Open PR in a buffer"))
+	end)
 
-		local hovered = 0
+	it("with prs.nvim, shows a PR link on K and opens it in a buffer on gb or from the menu", function()
+		local hovered, opened = 0, {}
 		package.loaded["prs.hover"] = {
+			parse_url = function(url)
+				local repo, number = url:match("^https?://[^/]+/([^/]+/[^/]+)/pull/(%d+)")
+				return repo, tonumber(number)
+			end,
 			at_cursor = function()
 				hovered = hovered + 1
 				return vim.api.nvim_get_current_line():find("/pull/", 1, true) ~= nil
 			end,
 		}
+		package.loaded["prs"] = {
+			view = function(number, repo)
+				table.insert(opened, repo .. "#" .. number)
+			end,
+		}
 		local ok, err = pcall(function()
-			goto_text("https://github.com/o/r/pull/1")
-			assert.equals("", K())
+			vim.api.nvim_buf_delete(session.buf, { force = true })
+			view.open("recTEST1")
+			helpers.wait_for(function()
+				return view.session(vim.api.nvim_get_current_buf()) ~= nil
+			end)
+			session = view.session(vim.api.nvim_get_current_buf())
+			local K = vim.fn.maparg("K", "n", false, true).callback
+			local gb = vim.fn.maparg("gb", "n", false, true).callback
+
 			goto_text("## Notes")
 			assert.equals("K", K())
+			gb()
+			assert.same({}, opened)
+
+			goto_text("https://github.com/o/r/pull/1")
+			vim.api.nvim_win_set_cursor(0, { vim.fn.line("."), vim.fn.getline("."):find("https") + 3 })
+			assert.equals("", K())
 			assert.equals(2, hovered)
+			gb()
+			assert.same({ "o/r#1" }, opened)
+
+			local items = actions.buffer_items(session)
+			assert.same({ "Edit PR link", "Open link", "Open PR in a buffer" }, vim.list_slice(labels(items), 1, 3))
+			assert.equals("o/r#1", items[3].desc)
+			items[3].action()
+			assert.same({ "o/r#1", "o/r#1" }, opened)
 		end)
 		package.loaded["prs.hover"] = nil
+		package.loaded["prs"] = nil
 		assert(ok, err)
 	end)
 

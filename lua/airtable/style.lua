@@ -23,6 +23,7 @@ M.ICONS = {
 	link = "\239\130\142", -- nf-fa-external_link, U+F08E
 	picker = "\239\131\142", -- nf-fa-table, U+F0CE
 	resume = "\239\135\154", -- nf-fa-history, U+F1DA
+	pull_request = "\239\144\135", -- nf-oct-git_pull_request, U+F407
 }
 
 ---The colors a select choice can have in Airtable (the schema's `choice.color`).

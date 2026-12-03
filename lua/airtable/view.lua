@@ -8,6 +8,7 @@ local autosave = require("airtable.autosave")
 local config = require("airtable.config")
 local edit = require("airtable.edit")
 local format = require("airtable.format")
+local github = require("airtable.github")
 local notify = require("airtable.notify")
 local regions = require("airtable.regions")
 local render = require("airtable.render")
@@ -369,11 +370,20 @@ local function set_keymaps(session)
 		vim.ui.open(url)
 	end, "Open URL under cursor")
 
-	-- The PR hover comes from prs.nvim when it's installed.
-	map("n", "K", function()
-		local ok, hover = pcall(require, "prs.hover")
-		return ok and hover.at_cursor() and "" or "K"
-	end, "Show the linked GitHub PR / keyword lookup", true)
+	if github.available() then
+		map("n", "K", function()
+			return github.hover_at_cursor() and "" or "K"
+		end, "Show the linked GitHub PR / keyword lookup", true)
+
+		map("n", "gb", function()
+			local repo, number = github.parse(ui.url_under_cursor())
+			if not repo then
+				notify.notify("No PR", "no GitHub PR link under cursor", vim.log.levels.INFO)
+				return
+			end
+			github.open(repo, number)
+		end, "Open the linked GitHub PR in a buffer")
+	end
 
 	-- On a select field's section, `e` opens its choices; elsewhere it's the motion.
 	map("n", "e", function()
