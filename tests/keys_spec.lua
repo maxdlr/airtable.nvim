@@ -129,6 +129,9 @@ describe("record buffer keystrokes", function()
 		vim.api.nvim_exec_autocmds("TextChanged", { buffer = session.buf })
 		assert.are.equal("Fix login", text("Title"))
 		vim.cmd("write")
+		helpers.wait_for(function()
+			return #calls == 2
+		end)
 		assert.are.same({ Title = "Fix login" }, calls[#calls])
 	end)
 

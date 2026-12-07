@@ -5,6 +5,8 @@
 -- insert mode in it and started on InsertLeave, like an auto-save on Neovim's own
 -- buffers; when it fires, all dirty fields go out in a single PATCH. Saves never
 -- overlap: edits made while one is in flight queue another save right after it.
+-- `:w` starts a save the same way, in the background; only a buffer or Neovim going
+-- away waits for one (`settle`).
 --
 -- The buffer is never re-rendered from a save's response, since the user may still be
 -- typing; only the baselines move.
@@ -35,6 +37,7 @@ local STATUS_CHUNKS = {
 ---@field timer uv.uv_timer_t?
 ---@field saving boolean
 ---@field pending boolean
+---@field inflight table<string, string>? field -> buffer text of the save in flight
 ---@field status 'dirty'|'saving'|'saved'|'error'|nil
 ---@field last_error string?
 ---@field has_saved boolean
@@ -119,13 +122,30 @@ function M.pending_changes(session)
 	return fields, texts, errors
 end
 
+-- Edits no save has taken yet: what 'modified' shows, so `:wq` quits once `:w` has
+-- handed them to a save, without waiting for Airtable.
+---@param session AirtableSession
+---@return boolean
+local function unsaved(session)
+	if session.pending then
+		return false
+	end
+	for _, region in ipairs(session.regions) do
+		local text = current_text(session, region)
+		if text ~= session.baseline[region.field] and text ~= (session.inflight or {})[region.field] then
+			return true
+		end
+	end
+	return false
+end
+
 ---@param session AirtableSession
 function M.refresh_status(session)
 	local dirty = M.is_dirty(session)
 	if session.closed or not vim.api.nvim_buf_is_valid(session.buf) then
 		return
 	end
-	vim.bo[session.buf].modified = dirty
+	vim.bo[session.buf].modified = unsaved(session)
 	if session.saving then
 		set_status(session, "saving")
 	elseif dirty and session.last_error then
@@ -186,6 +206,7 @@ function M.flush(session)
 	end
 	if session.saving then
 		session.pending = true
+		M.refresh_status(session)
 		return
 	end
 
@@ -199,9 +220,11 @@ function M.flush(session)
 	end
 
 	session.saving = true
+	session.inflight = texts
 	M.refresh_status(session)
 	api.update_record(session.record_id, fields, function(record, err)
 		session.saving = false
+		session.inflight = nil
 		if session.closed then
 			return
 		end
@@ -219,8 +242,7 @@ function M.flush(session)
 	end)
 end
 
--- Blocking save, for when the buffer or Neovim is going away, or the user asked
--- explicitly (`:w`). Returns the updated record if anything was saved.
+-- Blocking. Returns the updated record if anything was saved.
 ---@param session AirtableSession
 ---@return AirtableRecord?
 ---@return AirtableError?
@@ -243,6 +265,26 @@ function M.flush_sync(session)
 	end
 	M.refresh_status(session)
 	return record, err
+end
+
+-- Long enough for a slow PATCH; past it, the edits are sent again rather than lost.
+local SETTLE_TIMEOUT_MS = 15000
+
+---Blocking: waits for the save in flight (and the one queued behind it), then saves
+---what's left. For when the buffer or Neovim is going away, or fresh data is about to
+---replace the buffer.
+---@param session AirtableSession
+---@return AirtableRecord? record from saving what was left, if anything was
+function M.settle(session)
+	if session.saving or session.pending then
+		vim.wait(SETTLE_TIMEOUT_MS, function()
+			return not session.saving and not session.pending
+		end, 20)
+	end
+	if M.is_dirty(session) then
+		return (M.flush_sync(session))
+	end
+	return nil
 end
 
 ---@param session AirtableSession
@@ -278,7 +320,6 @@ function M.changed(session)
 	)
 end
 
--- Clears the status indicator (e.g. after a full re-render from Airtable).
 function M.reset_status(session)
 	session.has_saved = false
 	M.refresh_status(session)

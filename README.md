@@ -358,7 +358,7 @@ Inside a record buffer:
 | `<CR>` | Actions, those about the field under the cursor first (see below)             |
 | `go`   | Open the URL under the cursor                                                 |
 | `e`    | On a `select` field's section: pick a new value. Elsewhere: the usual motion. |
-| `:w`   | Save pending text edits now                                                   |
+| `:w`   | Save pending text edits now, in the background                                |
 
 **GitHub PR links.** With [prs.nvim](https://github.com/maxdlr/prs.nvim) installed, a
 record's links to GitHub pull requests get more keys. Without it, none of these exist.
@@ -387,7 +387,8 @@ into `FileType airtable` if you want something there.
   motion or operator. Changes are saved automatically `buffer.autosave.debounce_ms`
   (default 1000) after an edit in normal mode or after you leave insert mode, never
   while you're typing, all changed fields in one request. They're also saved right away
-  on `:w`, when you leave the buffer, and when Neovim exits.
+  on `:w`, when you leave the buffer, and when Neovim exits. Saves never block the
+  cursor; only closing the buffer or quitting Neovim waits for one still running.
   - A text field that isn't in `buffer.fields` is edited from the menus in a float:
     `<C-CR>` saves, `q` closes and keeps the text as a draft for next time. `<C-CR>`
     needs a terminal that sends it distinctly (kitty, WezTerm, Ghostty, Alacritty,

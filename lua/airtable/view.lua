@@ -306,10 +306,7 @@ function M.edit(session, entry)
 		if session.closed then
 			return
 		end
-		local latest = updated_record
-		if autosave.is_dirty(session) then
-			latest = autosave.flush_sync(session) or latest
-		end
+		local latest = autosave.settle(session) or updated_record
 		render_into(session, latest, { preserve_dirty = true })
 		update_name(session)
 	end
@@ -322,9 +319,7 @@ end
 
 ---@param session AirtableSession
 function M.refresh(session)
-	if autosave.is_dirty(session) then
-		autosave.flush_sync(session)
-	end
+	autosave.settle(session)
 	notify.loading("reloading the record…")
 	api.get_record(session.record_id, function(record, err)
 		if err then
@@ -434,9 +429,7 @@ local function close_session(session)
 	if session.closed then
 		return
 	end
-	if autosave.is_dirty(session) then
-		autosave.flush_sync(session)
-	end
+	autosave.settle(session)
 	autosave.close(session)
 	sessions[session.buf] = nil
 	if buffers_by_record[session.record_id] == session.buf then
@@ -460,7 +453,7 @@ local function set_autocmds(session)
 		update_gate(session)
 	end)
 	on("BufWriteCmd", function()
-		autosave.flush_sync(session)
+		autosave.flush(session)
 	end)
 	-- Scheduled: the mode may still read as insert inside InsertLeave.
 	on("InsertLeave", function()
@@ -488,8 +481,8 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
 	group = vim.api.nvim_create_augroup("airtable_view", { clear = true }),
 	callback = function()
 		for _, session in pairs(sessions) do
-			if not session.closed and autosave.is_dirty(session) then
-				autosave.flush_sync(session)
+			if not session.closed then
+				autosave.settle(session)
 			end
 		end
 	end,
