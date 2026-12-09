@@ -3,7 +3,7 @@ local actions = require("airtable.actions")
 local api = require("airtable.api")
 local compose = require("airtable.compose")
 local launcher = require("airtable.launcher")
-local menu = require("airtable.menu")
+local honcho = require("honcho")
 local view = require("airtable.view")
 
 local function labels(items)
@@ -61,7 +61,7 @@ describe("record buffer menu", function()
 					return vim.deepcopy(server), nil
 				end,
 			}),
-			helpers.stub(menu, {
+			helpers.stub(honcho, {
 				choose = function(title, choices, opts, on_done)
 					chose = { title = title, choices = choices, opts = opts }
 					on_done(chose.answer or { "Done" })

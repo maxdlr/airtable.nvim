@@ -3,7 +3,7 @@ local api = require("airtable.api")
 local config = require("airtable.config")
 local edit = require("airtable.edit")
 local format = require("airtable.format")
-local menu = require("airtable.menu")
+local honcho = require("honcho")
 local notify = require("airtable.notify")
 local render = require("airtable.render")
 local style = require("airtable.style")
@@ -220,7 +220,7 @@ local function open_record_action_menu(snacks_picker, item)
 
 	local editable = config.options.buffer.editable or {}
 	if #editable > 0 then
-		table.insert(items, menu.separator("edit"))
+		table.insert(items, honcho.separator("edit"))
 	end
 	for _, entry in ipairs(editable) do
 		table.insert(items, edit.item(entry, function()
@@ -235,7 +235,7 @@ local function open_record_action_menu(snacks_picker, item)
 		end))
 	end
 
-	menu.open(actions.menu_title(record), items, { on_close = refocus })
+	honcho.menu(actions.menu_title(record), items, { border_color = config.options.menu.border_color, on_cancel = refocus })
 end
 
 ---@return { close: fun() }

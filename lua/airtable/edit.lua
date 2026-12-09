@@ -4,8 +4,9 @@
 local api = require("airtable.api")
 local autosave = require("airtable.autosave")
 local compose = require("airtable.compose")
+local config = require("airtable.config")
 local format = require("airtable.format")
-local menu = require("airtable.menu")
+local honcho = require("honcho")
 local notify = require("airtable.notify")
 local render = require("airtable.render")
 local style = require("airtable.style")
@@ -14,7 +15,7 @@ local M = {}
 
 ---@param entry AirtableEditableField
 ---@param action fun()
----@return AirtableMenuItem
+---@return HonchoItem
 function M.item(entry, action)
 	local select = entry.type == "select"
 	return {
@@ -70,9 +71,10 @@ function M.select(record, field, on_updated, on_closed)
 			return { value = choice.name, color = style.value_color(choice.color, choice.name) }
 		end, info.choices)
 
-		menu.choose(field, choices, {
+		honcho.choose(field, choices, {
 			multi = multi,
 			selected = format.values(record.fields[field]),
+			border_color = config.options.menu.border_color,
 			on_close = on_closed,
 		}, function(values)
 			if not multi and #values == 0 then

@@ -3,7 +3,7 @@ local config = require("airtable.config")
 local edit = require("airtable.edit")
 local format = require("airtable.format")
 local github = require("airtable.github")
-local menu = require("airtable.menu")
+local honcho = require("honcho")
 local notify = require("airtable.notify")
 local style = require("airtable.style")
 
@@ -36,7 +36,7 @@ end
 ---What can be done with a record from anywhere, by id.
 ---@param record_id string
 ---@param after fun()? once a URL action is done (the picker refocuses)
----@return table<string, AirtableMenuItem>
+---@return table<string, HonchoItem>
 function M.record_actions(record_id, after)
 	after = after or function() end
 	return {
@@ -80,7 +80,7 @@ function M.edit_id(field)
 end
 
 ---@param session AirtableSession
----@return table<string, AirtableMenuItem>
+---@return table<string, HonchoItem>
 local function buffer_actions(session)
 	local actions = M.record_actions(session.record_id)
 	actions.refresh = {
@@ -113,8 +113,8 @@ end
 ---The field under the cursor: its edit action (moved from its group), then opening a
 ---link in it (a GitHub PR also in prs.nvim) and copying its value.
 ---@param session AirtableSession
----@param actions table<string, AirtableMenuItem> taken from as they're used
----@return AirtableMenuItem[]
+---@param actions table<string, HonchoItem> taken from as they're used
+---@return HonchoItem[]
 local function field_items(session, actions)
 	local entry = view().field_at_cursor(session)
 	if not entry then
@@ -166,7 +166,7 @@ end
 
 ---The field under the cursor first, then the record's actions in their usual groups.
 ---@param session AirtableSession
----@return AirtableMenuItem[]
+---@return HonchoItem[]
 function M.buffer_items(session)
 	local actions = buffer_actions(session)
 	local items = field_items(session, actions)
@@ -179,7 +179,7 @@ function M.buffer_items(session)
 		end
 		if #rest > 0 then
 			if #items > 0 then
-				table.insert(items, menu.separator(group.name))
+				table.insert(items, honcho.separator(group.name))
 			end
 			vim.list_extend(items, rest)
 		end
@@ -205,7 +205,7 @@ end
 
 ---@param session AirtableSession
 function M.open_buffer_menu(session)
-	menu.open(M.menu_title(session.record), M.buffer_items(session))
+	honcho.menu(M.menu_title(session.record), M.buffer_items(session), { border_color = config.options.menu.border_color })
 end
 
 return M
