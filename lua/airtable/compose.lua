@@ -1,8 +1,9 @@
--- A floating buffer to write a field's value in. <C-CR> saves, `q` closes. Closing
--- unsaved keeps the text as a draft, reopened by the next compose with the same key,
--- until it's saved.
+--- A floating buffer to write a field's value in. <C-CR> saves, `q` closes. Closing
+--- unsaved keeps the text as a draft, reopened by the next compose with the same key,
+--- until it's saved.
 
 local config = require("airtable.config")
+local focus = require("airtable.focus")
 local notify = require("airtable.notify")
 local ui = require("airtable.ui")
 
@@ -18,6 +19,7 @@ local open_windows = {}
 ---@class AirtableComposeOpts
 ---@field key string identifies the draft
 ---@field title string
+---@field origin AirtableFocus? where the cursor goes back to on close. Default: where it opened from.
 ---@field lines string[] initial text, when there's no draft
 ---@field save fun(text: string, done: fun(ok: boolean)) `done(true)` closes the compose
 
@@ -29,6 +31,7 @@ function M.open(opts)
 		return
 	end
 
+	local origin = opts.origin or focus.capture()
 	local lines = drafts[opts.key] or opts.lines
 	local buf = vim.api.nvim_create_buf(false, true)
 	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -58,6 +61,7 @@ function M.open(opts)
 		if vim.api.nvim_win_is_valid(win) then
 			vim.api.nvim_win_close(win, true)
 		end
+		focus.restore(origin)
 	end
 
 	local saving = false
@@ -107,7 +111,9 @@ function M.open(opts)
 
 	local last = vim.api.nvim_buf_line_count(buf)
 	vim.api.nvim_win_set_cursor(win, { last, #vim.api.nvim_buf_get_lines(buf, last - 1, last, false)[1] })
-	vim.cmd("startinsert!")
+	if vim.api.nvim_get_mode().mode:sub(1, 1) ~= "i" then
+		vim.cmd("startinsert!")
+	end
 end
 
 function M._reset()

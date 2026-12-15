@@ -51,8 +51,10 @@ local function check_dependencies(items)
 		add(items, "error", "honcho.nvim not found (required for menus): install maxdlr/honcho.nvim")
 	elseif honcho.api_version ~= 1 then
 		add(items, "error", "honcho.nvim API v1 is required, found v" .. tostring(honcho.api_version))
+	elseif not (honcho.has and honcho.has("focus") and honcho.has("float")) then
+		add(items, "error", "honcho.nvim is too old: update it (the focus and float parts are required)")
 	else
-		add(items, "ok", "honcho.nvim found (API v1)")
+		add(items, "ok", "honcho.nvim found (API v1, focus and float)")
 	end
 	if M.has_module("prs.hover") then
 		add(items, "ok", "prs.nvim found (optional: GitHub PR links in records)")

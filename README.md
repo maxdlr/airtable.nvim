@@ -16,7 +16,7 @@ Airtable URL, and optional safe editing of specific fields you explicitly config
 - Neovim ≥ 0.10
 - [plenary.nvim](https://github.com/nvim-lua/plenary.nvim)
 - [snacks.nvim](https://github.com/folke/snacks.nvim)
-- [honcho.nvim](https://github.com/maxdlr/honcho.nvim) for menus and choices (configure their look through `require('honcho').setup()`)
+- [honcho.nvim](https://github.com/maxdlr/honcho.nvim) with its `focus` and `float` parts, for menus and choices (configure their look through `require('honcho').setup()`)
 - A [Nerd Font](https://www.nerdfonts.com/) for the menu icons and pills
 
 ## Installation
@@ -87,6 +87,8 @@ require('airtable').setup({
   table_name = '',
   page_size = 20,
   default_filter = 'All records',
+  copy_format = 'url',
+  keys = {},
 
   buffer = {
     fields = {
@@ -186,6 +188,41 @@ its key name, no configuration needed:
 
 Colors adapt to your colorscheme and never break the render — if a color can't be
 resolved for any reason, the plugin falls back to plain, unstyled text.
+
+### Colors
+
+The plugin defines its highlight groups with `default = true`, linked to groups of your
+colorscheme, so any colorscheme works and your own definition wins. They are recreated
+after `:colorscheme`.
+
+| Group                  | Used for                                                    | Default link                                                                         |
+| ---------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `AirtableMenuNavigate` | Menu rows that open something                               | `Function`                                                                           |
+| `AirtableMenuEdit`     | Edit rows                                                   | `DiagnosticWarn`                                                                     |
+| `AirtableMenuBrowser`  | Browser and link rows                                       | `DiagnosticHint`                                                                     |
+| `AirtableMenuCopy`     | Copy rows                                                   | `String`                                                                             |
+| `AirtableMenuMuted`    | Secondary rows (Refresh, Resume, Help)                      | `Comment`                                                                            |
+| `AirtableValue1`…`7`   | Pills of values without an Airtable color (a value always gets the same one) | `Function`, `String`, `DiagnosticWarn`, `DiagnosticError`, `Keyword`, `DiagnosticHint`, `Constant` |
+| `AirtableSection`      | Section headers in the record buffer                        | foreground of `Title`, bold                                                          |
+| `AirtableRule`         | The faint line between sections                             | foreground of `Comment`, not italic                                                  |
+| `AirtableEmpty`        | Empty values (`—` in the picker, `_Empty._` in the buffer)  | `Comment`                                                                            |
+
+Select values keep the colors they have in Airtable.
+
+```lua
+vim.api.nvim_set_hl(0, 'AirtableMenuCopy', { fg = '#D7FF36' })
+```
+
+### Copying a record's URL
+
+`copy_format` decides what every *Copy record URL* copies (the title is the
+`buffer.name.field` value; a record without one copies the URL):
+
+| Value                | Result                 |
+| -------------------- | ---------------------- |
+| `'url'` (default)    | `https://airtable.com/…` |
+| `'markdown'`         | `[title](url)`         |
+| `'title_url'`        | `title — url`          |
 
 <details>
 <summary><b>Advanced settings</b> (optional, click to expand)</summary>
@@ -346,21 +383,35 @@ feature-flag-xyz         " matches only if it's in the visible row
 --feature-flag-xyz       " matches anywhere in the record's configured fields
 ```
 
-Pressing `<CR>` on a record opens an action menu: open the record, open in browser,
-copy its URL, browse comments, and an edit action for every `buffer.editable` entry.
+The picker title shows the number of records (`Mine · 12`), and a spinner while they
+load. `<Tab>` selects records. Pasting an Airtable record URL, or a record id
+(`rec` + 14 characters), in the search and pressing `<CR>` opens that record directly,
+even though no row matches it (done on confirm, since a URL matches nothing).
+
+Pressing `<CR>` on a record opens an action menu: open the record, open it in a split
+to the right, open in browser, copy its URL, *Copy N URLs* when records are selected
+(one per line, in `copy_format`), browse comments, and an edit action for every
+`buffer.editable` entry.
 Select fields open their choices on top of the picker. Text fields open the record
 buffer with the cursor at the end of that field, in insert mode, or a float when the
 buffer doesn't show that field. Every action keeps the picker open except opening the
-record buffer.
+record buffer, and gives the focus back exactly where it was (window, cursor, mode).
 
 Inside a record buffer:
 
-| Key    | Action                                                                        |
-| ------ | ----------------------------------------------------------------------------- |
-| `<CR>` | Actions, those about the field under the cursor first (see below)             |
-| `go`   | Open the URL under the cursor                                                 |
-| `e`    | On a `select` field's section: pick a new value. Elsewhere: the usual motion. |
-| `:w`   | Save pending text edits now, in the background                                |
+| Key    | Action                                                            |
+| ------ | ----------------------------------------------------------------- |
+| `<CR>` | Actions, those about the field under the cursor first (see below) |
+| `go`   | Open the URL under the cursor                                     |
+| `za`   | Fold the section under the cursor into one line, or unfold it     |
+| `q`    | Save what is pending, then close the record (`:bdelete`)          |
+| `?`    | Help: the keys and the menu actions, in a float                   |
+| `:w`   | Save pending text edits now, in the background                    |
+
+Sections are separated by a faint virtual line. When the table has a *last modified
+time* field, the line under the title shows `updated 2d ago`. Opening a record that a
+window of the current tab page already shows focuses that window. Floats that only show
+information (help, comments) are centered and close with `q` or `<Esc>`.
 
 **GitHub PR links.** With [prs.nvim](https://github.com/maxdlr/prs.nvim) installed, a
 record's links to GitHub pull requests get more keys. Without it, none of these exist.
@@ -370,7 +421,9 @@ record's links to GitHub pull requests get more keys. Without it, none of these 
 | `K`  | That PR's state, branches, checks, reviewers and description in a float. Elsewhere: the usual `K`. |
 | `gb` | Open that PR in a prs.nvim buffer (`go` opens it in the browser)                         |
 
-The `<CR>` menu also offers *Open PR in a buffer* on a field holding a PR link.
+The `<CR>` menu also offers *Open PR in a buffer* on a field holding a PR link. Next to
+each PR link, a faint text shows the PR's state, CI and review (`open · CI ✓ · approved`),
+fetched in the background once per PR per session (*Refresh* fetches it again).
 
 The `<CR>` menu starts with the field under the cursor: its edit action, *Open link*
 when its value holds a URL, and *Copy `<field>`*. Then the record's actions (open in
@@ -379,6 +432,50 @@ browser, copy URL, browse comments, refresh) and the other fields' edit actions.
 The record buffer has its own filetype, `airtable`, highlighted with the markdown
 treesitter parser. Your markdown linters, LSPs and formatters don't attach to it. Hook
 into `FileType airtable` if you want something there.
+
+### Binding actions: `keys`
+
+Menu actions have no default key, except the native-like ones above. Bind the ones you
+want with `keys` (action id → key). It applies in the record buffer and in the picker
+(its list and its input); every action is also a normal-mode `<Plug>` mapping for the
+record buffer, named `<Plug>(airtable-<id>)` with dashes (`<Plug>(airtable-open-split)`).
+
+```lua
+require('airtable').setup({
+  keys = { open_split = '<leader>as', copy_url = '<leader>ay', ['edit:Status'] = '<leader>es' },
+})
+vim.keymap.set('n', '<leader>ac', '<Plug>(airtable-comments)')
+```
+
+| Id             | Where         | Action                                                        |
+| -------------- | ------------- | ------------------------------------------------------------- |
+| `open`         | picker        | Open the record                                               |
+| `open_split`   | both          | Open it in a vertical split to the right                      |
+| `browser`      | both          | Open it in the browser                                        |
+| `copy_url`     | both          | Copy its URL, in `copy_format`                                |
+| `copy_urls`    | picker        | Copy the selected records' URLs                               |
+| `comments`     | both          | Browse its comments                                           |
+| `refresh`      | record buffer | Reload the record                                             |
+| `help`         | record buffer | The help float                                                |
+| `fold`         | record buffer | Fold or unfold the section (`za`)                             |
+| `open_link`    | record buffer | Open the link in the field under the cursor                   |
+| `open_pr`      | record buffer | Open that PR in a prs.nvim buffer                             |
+| `copy_field`   | record buffer | Copy the field under the cursor                               |
+| `edit:<field>` | both          | Edit that `buffer.editable` field (select fields: its choices) |
+
+### Lua API
+
+```lua
+local airtable = require('airtable')
+
+airtable.parse_record_url('https://airtable.com/appX/tblY/recZ…') -- 'recZ…', or nil
+airtable.open_record('recZ…')                    -- a record id or a record URL
+airtable.open_record(url, { split = true })      -- in a vertical split to the right
+
+-- A picker (the default one, or { picker = 'name' }) that hands the choice to you
+-- instead of showing the action menu. Nothing is written to Airtable.
+airtable.pick_record({ picker = 'Mine' }, function(record_id, url) end)
+```
 
 ### Editing fields
 

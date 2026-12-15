@@ -2,11 +2,14 @@ local actions = require("airtable.actions")
 local api = require("airtable.api")
 local config = require("airtable.config")
 local edit = require("airtable.edit")
+local focus = require("airtable.focus")
 local format = require("airtable.format")
 local honcho = require("honcho")
+local keys = require("airtable.keys")
+local link = require("airtable.link")
 local notify = require("airtable.notify")
 local render = require("airtable.render")
-local style = require("airtable.style")
+local Snacks = require("snacks")
 local ui = require("airtable.ui")
 local view = require("airtable.view")
 
@@ -63,8 +66,8 @@ local function deep_search_text(record)
 	return table.concat(parts, " "):lower()
 end
 
--- Patches the matcher instance's match method in place instead of wrapping it, since
--- Snacks drives matching through this exact object per picker.
+--- Patches the matcher instance's match method in place instead of wrapping it, since
+--- Snacks drives matching through this exact object per picker.
 ---@param picker snacks.Picker
 local function patch_matcher_for_deep_search(picker)
 	local matcher = picker.matcher
@@ -108,9 +111,10 @@ local function make_display(record, picker)
 	for i, section in ipairs(picker.result_line) do
 		local text = format.display(record.fields[section.field], section.date_format, "date")
 		if text == "" then
-			text = "—"
+			table.insert(sections, { "—", "AirtableEmpty" })
+		else
+			table.insert(sections, { text, resolve_hl(section.hl, i, text) })
 		end
-		table.insert(sections, { text, resolve_hl(section.hl, i, text) })
 	end
 
 	local chunks = {}
@@ -185,127 +189,218 @@ local function shown_in_buffer(field)
 	return false
 end
 
--- All actions but opening the record buffer keep the list open and refocus it after.
+---Where the user is in the picker: the input or the list, and the list's cursor.
+---@param snacks_picker snacks.Picker
+---@return AirtableFocus
+local function picker_focus(snacks_picker)
+	local in_list = vim.api.nvim_get_current_win() == snacks_picker.list.win.win
+	local cursor = snacks_picker.list.cursor
+	return {
+		restore = function()
+			if snacks_picker.closed then
+				return
+			end
+			snacks_picker:focus(in_list and "list" or "input")
+			if in_list then
+				snacks_picker.list:view(cursor)
+			end
+		end,
+	}
+end
+
+---The actions of a record in the picker by id: all but opening it keep the list open and
+---give the focus back to where it was.
 ---@param snacks_picker snacks.Picker
 ---@param item snacks.picker.Item
-local function open_record_action_menu(snacks_picker, item)
+---@param origin AirtableFocus
+---@return table<string, HonchoItem> actions
+---@return string[] order of the menu
+local function item_actions(snacks_picker, item, origin)
 	local record = item.record
-
-	local function refocus()
-		if snacks_picker and not snacks_picker.closed then
-			snacks_picker:focus()
-		end
+	local function restore()
+		focus.restore(origin)
 	end
 	local function updated(updated_record)
 		apply_updated_record(snacks_picker, item, updated_record)
-		refocus()
+		restore()
 	end
+	local found = actions.record_actions(record, {
+		origin = origin,
+		before_open = function()
+			snacks_picker:close()
+		end,
+	})
+	local order = { "open", "open_split", "browser", "copy_url" }
 
-	local record_actions = actions.record_actions(record.id, refocus)
-	local items = {
-		{
-			icon = style.ICONS.record,
-			label = "Open record",
-			color = style.MENU.navigate,
-			desc = "in a buffer",
+	local selected = vim.tbl_map(function(chosen)
+		return chosen.record
+	end, snacks_picker:selected())
+	if #selected > 0 then
+		found.copy_urls = {
+			icon = "\239\131\133",
+			label = string.format("Copy %d URL%s", #selected, #selected == 1 and "" or "s"),
+			color = "AirtableMenuCopy",
 			action = function()
-				snacks_picker:close()
-				view.open(record.id)
+				actions.copy_records(selected, restore)
 			end,
-		},
-		record_actions.browser,
-		record_actions.copy_url,
-		record_actions.comments,
-	}
+		}
+		table.insert(order, "copy_urls")
+	end
+	table.insert(order, "comments")
 
+	for _, entry in ipairs(config.options.buffer.editable or {}) do
+		local id = actions.edit_id(entry.field)
+		found[id] = edit.item(entry, function()
+			if entry.type == "select" then
+				edit.select(record, entry.field, updated, restore)
+			elseif shown_in_buffer(entry.field) then
+				snacks_picker:close()
+				view.open(record.id, { focus_field = entry.field })
+			else
+				edit.text(record, entry.field, updated, origin)
+			end
+		end)
+	end
+	return found, order
+end
+
+---@param snacks_picker snacks.Picker
+---@param item snacks.picker.Item
+local function open_record_action_menu(snacks_picker, item)
+	local origin = picker_focus(snacks_picker)
+	local found, order = item_actions(snacks_picker, item, origin)
+	local items = vim.tbl_map(function(id)
+		return found[id]
+	end, order)
 	local editable = config.options.buffer.editable or {}
 	if #editable > 0 then
 		table.insert(items, honcho.separator("edit"))
 	end
 	for _, entry in ipairs(editable) do
-		table.insert(items, edit.item(entry, function()
-			if entry.type == "select" then
-				edit.select(record, entry.field, updated, refocus)
-			elseif shown_in_buffer(entry.field) then
-				snacks_picker:close()
-				view.open(record.id, { focus_field = entry.field })
-			else
-				edit.text(record, entry.field, updated)
-			end
-		end))
+		table.insert(items, found[actions.edit_id(entry.field)])
 	end
-
-	honcho.menu(actions.menu_title(record), items, { border_color = config.options.menu.border_color, on_cancel = refocus })
-end
-
----@return { close: fun() }
-local function show_loading_modal()
-	local buf = vim.api.nvim_create_buf(false, true)
-	vim.bo[buf].buftype = "nofile"
-	vim.bo[buf].bufhidden = "wipe"
-
-	local width, height = 12, 3
-	local win = vim.api.nvim_open_win(buf, false, {
-		relative = "editor",
-		width = width,
-		height = height,
-		row = math.floor((vim.o.lines - height) / 2),
-		col = math.floor((vim.o.columns - width) / 2),
-		border = "rounded",
-		style = "minimal",
-		focusable = false,
-		zindex = 250,
-	})
-	vim.wo[win].winhighlight = "NormalFloat:NormalFloat"
-
-	local timer = assert(vim.uv.new_timer())
-	timer:start(0, 80, function()
-		vim.schedule(function()
-			if not vim.api.nvim_win_is_valid(win) then
-				timer:stop()
-				timer:close()
-				return
-			end
-			local spinner = Snacks.util.spinner()
-			local line = string.rep(" ", math.max(0, math.floor((width - 1 - vim.fn.strdisplaywidth(spinner)) / 2)))
-				.. spinner
-			vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "", line, "" })
-		end)
-	end)
-
-	local closed = false
-	return {
-		close = function()
-			if closed then
-				return
-			end
-			closed = true
-			timer:stop()
-			timer:close()
-			-- close() may run from fetch_records's callback in a fast-event context.
-			vim.schedule(function()
-				if vim.api.nvim_win_is_valid(win) then
-					vim.api.nvim_win_close(win, true)
-				end
-			end)
+	honcho.menu(actions.menu_title(item.record), items, {
+		border_color = config.options.menu.border_color,
+		on_cancel = function()
+			focus.restore(origin)
 		end,
-	}
+	})
 end
+
+---The action menu of the record under the cursor.
+---@param snacks_picker snacks.Picker
+function M.open_menu(snacks_picker)
+	local item = snacks_picker:current()
+	if item then
+		open_record_action_menu(snacks_picker, item)
+	end
+end
+
+---@param snacks_picker snacks.Picker
+---@param text string
+local function set_title(snacks_picker, text)
+	snacks_picker.title = text
+	if snacks_picker.shown and not snacks_picker.closed then
+		snacks_picker:update_titles()
+	end
+end
+
+---A spinner in the title until `stop` is called, which sets the final title.
+---@param snacks_picker snacks.Picker
+---@param name string
+---@return fun(count: integer?) stop
+local function show_loading(snacks_picker, name)
+	local timer = assert(vim.uv.new_timer())
+	local stopped = false
+	local function stop(count)
+		if stopped then
+			return
+		end
+		stopped = true
+		timer:stop()
+		if not timer:is_closing() then
+			timer:close()
+		end
+		vim.schedule(function()
+			set_title(snacks_picker, count and string.format("%s · %d", name, count) or name)
+		end)
+	end
+	timer:start(
+		0,
+		80,
+		vim.schedule_wrap(function()
+			if snacks_picker.closed then
+				stop()
+				return
+			end
+			if not stopped then
+				set_title(snacks_picker, name .. " " .. Snacks.util.spinner())
+			end
+		end)
+	)
+	return stop
+end
+
+---Opens the record, or hands its id and URL to `on_pick`.
+---@param snacks_picker snacks.Picker
+---@param record_id string
+---@param on_pick fun(record_id: string, url: string)?
+local function choose(snacks_picker, record_id, on_pick)
+	snacks_picker:close()
+	if not on_pick then
+		view.open(record_id)
+		return
+	end
+	actions.with_record_url(record_id, function(url)
+		on_pick(record_id, url)
+	end)
+end
+
+---Picker actions and keys for the `keys` option.
+---@return table actions
+---@return table win snacks `win` option
+local function configured_keys()
+	local picker_actions, input_keys, list_keys = {}, {}, {}
+	for id, lhs in pairs(config.options.keys) do
+		if keys.is_picker_id(id) and type(lhs) == "string" and lhs ~= "" then
+			local name = "airtable_" .. id
+			picker_actions[name] = function(p, item)
+				if not item then
+					return
+				end
+				local found = item_actions(p, item, picker_focus(p))
+				if found[id] then
+					found[id].action()
+				end
+			end
+			input_keys[lhs] = { name, mode = { "i", "n" } }
+			list_keys[lhs] = { name, mode = "n" }
+		end
+	end
+	return picker_actions, { input = { keys = input_keys }, list = { keys = list_keys } }
+end
+
+---@class AirtablePickOpts
+---@field on_pick fun(record_id: string, url: string)? Called instead of opening the action menu.
 
 ---@param picker AirtablePicker
 ---@param fetch_records fun(callback: fun(records: AirtableRecord[]?, err: AirtableError?))
-function M.pick(picker, fetch_records)
-	local snacks_picker ---@type snacks.Picker?
-	local loading_modal = show_loading_modal()
+---@param opts AirtablePickOpts?
+---@return snacks.Picker
+function M.pick(picker, fetch_records, opts)
+	opts = opts or {}
+	local snacks_picker ---@type snacks.Picker
+	local stop_loading ---@type fun(count: integer?)
 	local schema
 	api.get_fields(function(fields)
 		schema = fields
 	end)
 
+	local key_actions, key_win = configured_keys()
 	snacks_picker = Snacks.picker.pick({
 		title = picker.name,
 		show_empty = false,
-		-- otherwise closes on focus change when a sub-picker/edit window opens on top
+		--- Otherwise closes on focus change when a sub-picker/edit window opens on top.
 		auto_close = false,
 		format = function(item)
 			return make_display(item.record, picker)
@@ -313,31 +408,38 @@ function M.pick(picker, fetch_records)
 		preview = make_previewer(picker.result_line, function()
 			return schema
 		end),
+		actions = key_actions,
+		win = key_win,
 		finder = function(_, _)
 			return function(cb)
-				-- Bridges fetch_records's async callback into Snacks' coroutine-based
-				-- finder via suspend/resume, same pattern as Snacks' own proc.lua source.
-				-- Guarded with `done` since the callback could fire before suspend() runs.
+				--- Bridges fetch_records's async callback into Snacks' coroutine-based
+				--- finder via suspend/resume, same pattern as Snacks' own proc.lua source.
+				--- Guarded with `done` since the callback could fire before suspend() runs.
 				local async = require("snacks.picker.util.async").running()
 				local done = false
 
 				fetch_records(function(records, err)
-					loading_modal.close()
 					if err then
+						stop_loading()
 						notify.error(err)
 					elseif #records == 0 then
+						stop_loading(0)
 						notify.notify(
 							"No Records",
 							string.format('no records for picker "%s"', picker.name),
 							vim.log.levels.INFO
 						)
 					else
+						stop_loading(#records)
 						for _, record in ipairs(records) do
+							if snacks_picker.closed then
+								break
+							end
 							cb(make_item(record, picker))
 						end
 					end
 					done = true
-					if async then
+					if async and not snacks_picker.closed then
 						async:resume()
 					end
 				end)
@@ -348,13 +450,20 @@ function M.pick(picker, fetch_records)
 			end
 		end,
 		confirm = function(p, item)
-			if item then
+			local record_id = link.find(p.input.filter.pattern or "")
+			if record_id then
+				choose(p, record_id, opts.on_pick)
+			elseif item and opts.on_pick then
+				choose(p, item.record.id, opts.on_pick)
+			elseif item then
 				open_record_action_menu(p, item)
 			end
 		end,
 	})
+	stop_loading = show_loading(snacks_picker, picker.name)
 
 	patch_matcher_for_deep_search(snacks_picker)
+	return snacks_picker
 end
 
 return M

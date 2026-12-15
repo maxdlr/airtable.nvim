@@ -1,6 +1,6 @@
--- Pure layout: record -> buffer lines + decoration extmarks + editable region specs.
--- Shared by the picker preview (read-only) and the record buffer (editable). Never
--- touches a buffer itself; see `apply_extmarks` and `airtable.regions` for that.
+--- Pure layout: record -> buffer lines + decoration extmarks + editable region specs.
+--- Shared by the picker preview (read-only) and the record buffer (editable). Never
+--- touches a buffer itself; see `apply_extmarks` and `airtable.regions` for that.
 
 local config = require("airtable.config")
 local format = require("airtable.format")
@@ -16,7 +16,7 @@ local DEFAULT_LEFT_BORDER = "▌ "
 local LEFT_BORDER_HL = "Comment"
 local DEFAULT_EDITABLE_BORDER_COLOR = "#FFA500"
 
--- Airtable field types whose value is a single line of text in the API.
+--- Airtable field types whose value is a single line of text in the API.
 M.SINGLE_LINE_TYPES = {
 	singleLineText = true,
 	url = true,
@@ -27,7 +27,7 @@ M.SINGLE_LINE_TYPES = {
 	percent = true,
 }
 
--- Airtable field types that can be edited as plain text in the buffer.
+--- Airtable field types that can be edited as plain text in the buffer.
 M.INLINE_TYPES = vim.tbl_extend("force", M.SINGLE_LINE_TYPES, {
 	multilineText = true,
 	richText = true,
@@ -62,7 +62,7 @@ function M.left_border()
 	return (s and s.section_border_character) or DEFAULT_LEFT_BORDER
 end
 
--- Sections listed in buffer.editable (any type) get a distinct border color.
+--- Sections listed in buffer.editable (any type) get a distinct border color.
 ---@param field string
 ---@return string highlight_group
 function M.border_hl(field)
@@ -96,10 +96,10 @@ end
 ---@return { [1]: string, [2]: string }[]
 local function pill_line_chunks(heading, values, info, border, border_hl)
 	if #values == 0 then
-		return { { border, border_hl }, { heading .. ": ", "Title" }, { M.EMPTY, "Comment" } }
+		return { { border, border_hl }, { heading .. ": ", "AirtableSection" }, { M.EMPTY, "AirtableEmpty" } }
 	end
 	local colors = choice_colors(info)
-	local chunks = { { border, border_hl }, { heading .. " ", "Title" } }
+	local chunks = { { border, border_hl }, { heading .. " ", "AirtableSection" } }
 	for i, value in ipairs(values) do
 		if i > 1 then
 			table.insert(chunks, { " " })
@@ -115,6 +115,49 @@ local function border_mark(row, border, border_hl)
 		col = 0,
 		opts = { virt_text = { { border, border_hl } }, virt_text_pos = "inline", right_gravity = false },
 	}
+end
+
+---@param row integer
+---@param width integer
+local function section_mark(row, width)
+	return { line = row, col = 0, opts = { hl_group = "AirtableSection", end_col = width } }
+end
+
+M.RULE_WIDTH = 48
+
+---A faint line below the last text row of each section but the last.
+---@param lines string[]
+---@param sections { key: string, row: integer }[]
+---@return { line: integer, col: integer, opts: table }[]
+local function rule_marks(lines, sections)
+	local marks = {}
+	for i = 2, #sections do
+		local row = sections[i].row - 1
+		while row > 0 and lines[row + 1] == "" do
+			row = row - 1
+		end
+		table.insert(marks, {
+			line = row,
+			col = 0,
+			opts = { virt_lines = { { { ("─"):rep(M.RULE_WIDTH), "AirtableRule" } } } },
+		})
+	end
+	return marks
+end
+
+---The value of the table's first `lastModifiedTime` field, when the schema has one.
+---@param record AirtableRecord
+---@param schema table<string, AirtableFieldInfo>
+---@return string?
+local function updated_text(record, schema)
+	local names = vim.tbl_keys(schema)
+	table.sort(names)
+	for _, name in ipairs(names) do
+		local value = record.fields[name]
+		if schema[name].type == "lastModifiedTime" and type(value) == "string" and format.looks_like_date(value) then
+			return "updated " .. format.date(value, "relative")
+		end
+	end
 end
 
 ---@param record AirtableRecord
@@ -228,7 +271,7 @@ function M.layout(record, opts)
 					table.insert(lines, body[i])
 				end
 				local end_row = #lines - 1
-				table.insert(extmarks, { line = start_row, col = 0, opts = { hl_group = "Title", end_col = #prefix } })
+				table.insert(extmarks, { line = start_row, col = 0, opts = { hl_group = "AirtableSection", end_col = #prefix } })
 				add_region(entry, {
 					kind = "inline",
 					start_row = start_row,
@@ -239,14 +282,15 @@ function M.layout(record, opts)
 					single_line = single_line,
 					placeholder = M.EMPTY,
 					hl = "Title",
-					-- Drawn per row by regions.decorate, since the value can gain lines.
+					--- Drawn per row by regions.decorate, since the value can gain lines.
 					border = { border, border_hl },
 				})
 				table.insert(lines, "")
 			else
-				-- Pill-classified keys render as plain sections when inline-editable:
-				-- a pill is virtual text, which can't be typed into.
+				--- Pill-classified keys render as plain sections when inline-editable:
+				--- a pill is virtual text, which can't be typed into.
 				table.insert(lines, "## " .. heading)
+				table.insert(extmarks, section_mark(#lines - 1, #lines[#lines]))
 				table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
 				table.insert(lines, "")
 				table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
@@ -298,26 +342,44 @@ function M.layout(record, opts)
 			local line = heading .. ": " .. text
 			table.insert(lines, "")
 			table.insert(lines, line)
-			table.insert(extmarks, { line = #lines - 1, col = 0, opts = { hl_group = "Title", end_col = #line } })
-			-- Read-only heading lines have no bar; editable ones (select fields) do, like
-			-- every other editable section.
+			table.insert(extmarks, { line = #lines - 1, col = 0, opts = { hl_group = "AirtableSection", end_col = #line } })
+			--- Read-only heading lines have no bar; editable ones (select fields) do, like
+			--- every other editable section.
 			if config.editable_entry(field) then
 				table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
 			end
 			table.insert(lines, "")
 		else
 			table.insert(lines, "## " .. heading)
+			table.insert(extmarks, section_mark(#lines - 1, #lines[#lines]))
 			table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
 			table.insert(lines, "")
 			table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
 			for _, body_line in ipairs(vim.split(text, "\n", { plain = true })) do
 				table.insert(lines, body_line)
 				table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
+				if body_line == M.EMPTY then
+					table.insert(extmarks, {
+						line = #lines - 1,
+						col = 0,
+						opts = { hl_group = "AirtableEmpty", end_col = #M.EMPTY },
+					})
+				end
 			end
 			table.insert(lines, "")
 		end
 
 		::continue::
+	end
+
+	vim.list_extend(extmarks, rule_marks(lines, sections))
+	local updated = updated_text(record, schema)
+	if updated and lines[2] == "" then
+		table.insert(extmarks, {
+			line = 1,
+			col = 0,
+			opts = { virt_text = { { updated, "Comment" } }, virt_text_pos = "overlay" },
+		})
 	end
 
 	return { lines = lines, extmarks = extmarks, regions = regions, sections = sections }

@@ -1,12 +1,13 @@
--- The record buffer: a markdown buffer where `type = "text"` buffer.editable fields are
--- edited in place and autosaved (see airtable.autosave), and everything else is
--- read-only (see airtable.regions for how that's enforced).
+--- The record buffer: a markdown buffer where `type = "text"` buffer.editable fields are
+--- edited in place and autosaved (see airtable.autosave), and everything else is
+--- read-only (see airtable.regions for how that's enforced).
 
 local actions = require("airtable.actions")
 local api = require("airtable.api")
 local autosave = require("airtable.autosave")
 local config = require("airtable.config")
 local edit = require("airtable.edit")
+local focus = require("airtable.focus")
 local format = require("airtable.format")
 local github = require("airtable.github")
 local notify = require("airtable.notify")
@@ -18,6 +19,7 @@ local M = {}
 
 M.NAMESPACE = vim.api.nvim_create_namespace("airtable_view")
 M.SECTION_NS = vim.api.nvim_create_namespace("airtable_sections")
+M.PR_NS = vim.api.nvim_create_namespace("airtable_prs")
 
 local last_record_id = nil
 
@@ -47,15 +49,17 @@ local function current_cursor(session)
 end
 
 local on_change
+local set_fold_options
+local refresh_folds
 
--- Only allow changes while the cursor is inside an editable region.
+--- Only allow changes while the cursor is inside an editable region.
 ---@param session AirtableSession
 local function update_gate(session)
 	if session.closed or session.rendering then
 		return
 	end
-	-- A change can reach us before its TextChanged (InsertEnter right after `o` added
-	-- a line): process it first, so the regions are where the cursor expects them.
+	--- A change can reach us before its TextChanged (InsertEnter right after `o` added
+	--- a line): process it first, so the regions are where the cursor expects them.
 	if vim.api.nvim_buf_get_changedtick(session.buf) ~= session.tick then
 		on_change(session)
 	end
@@ -80,7 +84,7 @@ local function update_name(session)
 	if vim.api.nvim_buf_get_name(session.buf) == name then
 		return
 	end
-	-- Another record (or a stale buffer) may already hold that name.
+	--- Another record (or a stale buffer) may already hold that name.
 	if not pcall(vim.api.nvim_buf_set_name, session.buf, name) then
 		pcall(vim.api.nvim_buf_set_name, session.buf, string.format("%s [%s]", name, session.record_id))
 	end
@@ -120,7 +124,7 @@ local function render_into(session, record, opts)
 		end)
 		vim.api.nvim_buf_set_lines(buf, 0, -1, false, layout.lines)
 	else
-		-- Documented way to clear the undo history (:h clear-undo).
+		--- Documented way to clear the undo history (:h clear-undo).
 		local undolevels = vim.api.nvim_get_option_value("undolevels", { buf = buf })
 		vim.api.nvim_set_option_value("undolevels", -1, { buf = buf })
 		vim.api.nvim_buf_set_lines(buf, 0, -1, false, layout.lines)
@@ -159,11 +163,15 @@ local function render_into(session, record, opts)
 	session.rendering = false
 	update_gate(session)
 	autosave.refresh_status(session)
+	if next(session.folded) then
+		refresh_folds(session)
+	end
+	M.decorate_prs(session)
 end
 
--- Something outside the editable regions changed (or a single-line field gained a
--- line break): rebuild the static parts around the regions' current text. The user's
--- edits inside regions survive; the stray change is dropped.
+--- Something outside the editable regions changed (or a single-line field gained a
+--- line break): rebuild the static parts around the regions' current text. The user's
+--- edits inside regions survive; the stray change is dropped.
 ---@param session AirtableSession
 local function restore(session)
 	if session.closed or not vim.api.nvim_buf_is_valid(session.buf) then
@@ -191,9 +199,9 @@ local function violates_structure(session)
 	return false
 end
 
--- Some legitimate edits leave the region extmarks slightly off (see regions.normalize
--- and regions.absorb). Tries each fix in turn and keeps the first one that makes the
--- static text match again; nothing is changed if none does.
+--- Some legitimate edits leave the region extmarks slightly off (see regions.normalize
+--- and regions.absorb). Tries each fix in turn and keeps the first one that makes the
+--- static text match again; nothing is changed if none does.
 ---@param session AirtableSession
 ---@param added integer Lines added since the last good state
 ---@return boolean repaired
@@ -243,9 +251,10 @@ function on_change(session)
 end
 
 ---@param session AirtableSession
----@return AirtableBufferField? the `buffer.fields` entry whose section is under the cursor
-function M.field_at_cursor(session)
-	local row = current_cursor(session)
+---@param row integer? 0-based, default: the cursor's
+---@return string? key of the section holding the row
+function M.section_key_at(session, row)
+	row = row or current_cursor(session)
 	if not row then
 		return nil
 	end
@@ -256,10 +265,17 @@ function M.field_at_cursor(session)
 			found = section.key
 		end
 	end
+	return found
+end
+
+---@param session AirtableSession
+---@return AirtableBufferField? the `buffer.fields` entry whose section is under the cursor
+function M.field_at_cursor(session)
+	local found = M.section_key_at(session)
 	return found and config.buffer_field_by_key(found) or nil
 end
 
--- Moves the cursor to the end of a field's region and starts insert mode there.
+--- Moves the cursor to the end of a field's region and starts insert mode there.
 ---@param session AirtableSession
 ---@param field string
 function M.focus_field(session, field)
@@ -297,7 +313,8 @@ end
 ---first and kept).
 ---@param session AirtableSession
 ---@param entry AirtableEditableField
-function M.edit(session, entry)
+---@param origin AirtableFocus? where the cursor goes back to when the float is gone
+function M.edit(session, entry, origin)
 	if entry.type == "text" and has_region(session, entry.field) then
 		M.focus_field(session, entry.field)
 		return
@@ -311,15 +328,18 @@ function M.edit(session, entry)
 		update_name(session)
 	end
 	if entry.type == "select" then
-		edit.select(session.record, entry.field, on_updated)
+		edit.select(session.record, entry.field, on_updated, function()
+			focus.restore(origin)
+		end)
 	else
-		edit.text(session.record, entry.field, on_updated)
+		edit.text(session.record, entry.field, on_updated, origin)
 	end
 end
 
 ---@param session AirtableSession
 function M.refresh(session)
 	autosave.settle(session)
+	github.reset()
 	notify.loading("reloading the record…")
 	api.get_record(session.record_id, function(record, err)
 		if err then
@@ -380,20 +400,21 @@ local function set_keymaps(session)
 		end, "Open the linked GitHub PR in a buffer")
 	end
 
-	-- On a select field's section, `e` opens its choices; elsewhere it's the motion.
-	map("n", "e", function()
-		local field_entry = M.field_at_cursor(session)
-		local entry = field_entry and config.editable_entry(field_entry.field)
-		if entry and entry.type == "select" then
-			vim.schedule(function()
-				M.edit(session, entry)
-			end)
-			return ""
-		end
-		return "e"
-	end, "Edit select field under cursor / end of word", true)
+	map("n", "za", function()
+		M.toggle_fold(session)
+	end, "Fold or unfold the section")
 
-	-- Single-line fields can't gain a line.
+	map("n", "q", function()
+		M.quit(session)
+	end, "Save and close the record")
+
+	map("n", "?", function()
+		actions.open_help(session, focus.capture())
+	end, "Airtable help")
+
+	require("airtable.keys").apply(session)
+
+	--- Single-line fields can't gain a line.
 	local function guard_single_line(key)
 		return function()
 			local region = region_at_cursor(session)
@@ -407,7 +428,7 @@ local function set_keymaps(session)
 	map("n", "O", guard_single_line("O"), "Open line above", true)
 	map("i", "<CR>", guard_single_line("<CR>"), "New line", true)
 
-	-- Don't join a field with the read-only text around it.
+	--- Don't join a field with the read-only text around it.
 	map("i", "<BS>", function()
 		local region, row, col = region_at_cursor(session)
 		if region and regions.is_at_start(buf, region, row, col) then
@@ -455,7 +476,7 @@ local function set_autocmds(session)
 	on("BufWriteCmd", function()
 		autosave.flush(session)
 	end)
-	-- Scheduled: the mode may still read as insert inside InsertLeave.
+	--- Scheduled: the mode may still read as insert inside InsertLeave.
 	on("InsertLeave", function()
 		vim.schedule(function()
 			if not session.closed and autosave.is_dirty(session) then
@@ -463,14 +484,17 @@ local function set_autocmds(session)
 			end
 		end)
 	end)
-	-- Deferred a tick: when the buffer is being deleted, BufUnload runs right after and
-	-- saves synchronously; the deferred flush then sees the closed session and skips.
+	--- Deferred a tick: when the buffer is being deleted, BufUnload runs right after and
+	--- saves synchronously; the deferred flush then sees the closed session and skips.
 	on({ "BufLeave", "BufHidden" }, function()
 		vim.schedule(function()
 			if not session.closed and autosave.is_dirty(session) then
 				autosave.flush(session)
 			end
 		end)
+	end)
+	on("BufWinEnter", function()
+		set_fold_options(vim.api.nvim_get_current_win())
 	end)
 	on({ "BufUnload", "BufWipeout" }, function()
 		close_session(session)
@@ -488,17 +512,179 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
 	end,
 })
 
+---@param session AirtableSession
+---@return integer[] windows of the current tab page showing the buffer
+local function windows_of(session)
+	return vim.tbl_filter(function(win)
+		return vim.api.nvim_win_get_buf(win) == session.buf and vim.api.nvim_win_get_config(win).relative == ""
+	end, vim.api.nvim_tabpage_list_wins(0))
+end
+
+--- Folds: a folded section is one closed fold, computed from the sections' positions
+--- (`foldmethod=expr`), so the text is never touched and the read-only regions logic is
+--- not involved.
+
+---@param session AirtableSession
+---@return table<integer, string> 0-based row -> fold level expression
+local function fold_levels(session)
+	local key = vim.api.nvim_buf_get_changedtick(session.buf) .. ":" .. session.fold_version
+	if session.fold_cache and session.fold_cache.key == key then
+		return session.fold_cache.levels
+	end
+	local levels = {}
+	local sections = session.sections or {}
+	local last_row = vim.api.nvim_buf_line_count(session.buf) - 1
+	for i, section in ipairs(sections) do
+		if session.folded[section.key] then
+			local first = vim.api.nvim_buf_get_extmark_by_id(session.buf, M.SECTION_NS, section.mark, {})[1]
+			local nxt = sections[i + 1]
+			local stop = nxt and vim.api.nvim_buf_get_extmark_by_id(session.buf, M.SECTION_NS, nxt.mark, {})[1]
+			if first then
+				levels[first] = ">1"
+				for row = first + 1, (stop and stop - 1 or last_row) do
+					levels[row] = "1"
+				end
+			end
+		end
+	end
+	session.fold_cache = { key = key, levels = levels }
+	return levels
+end
+
+---For `foldexpr`.
+---@param lnum integer
+---@return string
+function M.foldexpr(lnum)
+	local session = sessions[vim.api.nvim_get_current_buf()]
+	if not session or next(session.folded) == nil then
+		return "0"
+	end
+	return fold_levels(session)[lnum - 1] or "0"
+end
+
+M.FOLD_SUMMARY_WIDTH = 50
+
+---For `foldtext`: "▸ Description · Line 1… · 3 lines".
+---@return string
+function M.foldtext()
+	local session = sessions[vim.api.nvim_get_current_buf()]
+	local first, last = vim.v.foldstart, vim.v.foldend
+	if not session then
+		return vim.fn.getline(first)
+	end
+	local key = M.section_key_at(session, first - 1) or ""
+	local entry = config.buffer_field_by_key(key)
+	local label = key:sub(1, 1):upper() .. key:sub(2)
+	local value = entry and format.display(session.record.fields[entry.field], entry.date_format, "datetime") or ""
+	value = vim.trim(value:match("[^\n]*"))
+	if vim.fn.strchars(value) > M.FOLD_SUMMARY_WIDTH then
+		value = vim.fn.strcharpart(value, 0, M.FOLD_SUMMARY_WIDTH - 1) .. "…"
+	end
+	local rows = vim.api.nvim_buf_get_lines(session.buf, first - 1, last, false)
+	while #rows > 0 and rows[#rows] == "" do
+		table.remove(rows)
+	end
+	local parts = { "▸ " .. label }
+	if value ~= "" then
+		table.insert(parts, value)
+	end
+	table.insert(parts, #rows .. (#rows == 1 and " line" or " lines"))
+	return table.concat(parts, " · ")
+end
+
+---@param session AirtableSession
+function refresh_folds(session)
+	session.fold_version = session.fold_version + 1
+	for _, win in ipairs(windows_of(session)) do
+		vim.api.nvim_win_call(win, function()
+			vim.api.nvim_set_option_value("foldmethod", "expr", { scope = "local", win = win })
+			vim.cmd("silent! normal! zX")
+		end)
+	end
+end
+
+---Folds the section under the cursor into one line, or unfolds it.
+---@param session AirtableSession
+function M.toggle_fold(session)
+	local key = M.section_key_at(session)
+	if not key then
+		return
+	end
+	if session.folded[key] then
+		session.folded[key] = nil
+	else
+		session.folded[key] = true
+	end
+	refresh_folds(session)
+end
+
+---@param win integer
+function set_fold_options(win)
+	local function set(name, value)
+		vim.api.nvim_set_option_value(name, value, { scope = "local", win = win })
+	end
+	set("foldmethod", "expr")
+	set("foldexpr", "v:lua.require'airtable.view'.foldexpr(v:lnum)")
+	set("foldtext", "v:lua.require'airtable.view'.foldtext()")
+	set("foldlevel", 0)
+	set("foldenable", true)
+end
+
+---Saves what's pending, then closes the record: its window too, unless it is the last.
+---@param session AirtableSession
+function M.quit(session)
+	autosave.settle(session)
+	if autosave.is_dirty(session) then
+		notify.notify("Not Saved", "unsaved edits, the record stays open", vim.log.levels.WARN)
+		return
+	end
+	vim.cmd("bdelete!")
+end
+
+---Faint state, CI and review of each GitHub PR linked in the record (needs prs.nvim).
+---Fetched in the background once per PR, then cached; the text shows when it arrives.
+---@param session AirtableSession
+function M.decorate_prs(session)
+	if session.closed or not vim.api.nvim_buf_is_valid(session.buf) or not github.available() then
+		return
+	end
+	vim.api.nvim_buf_clear_namespace(session.buf, M.PR_NS, 0, -1)
+	for row, line in ipairs(vim.api.nvim_buf_get_lines(session.buf, 0, -1, false)) do
+		local url = line:match("https?://[^%s%)%]>\"']+")
+		local repo, number = github.parse(url)
+		if repo then
+			local text = github.cached(repo, number)
+			if text then
+				vim.api.nvim_buf_set_extmark(session.buf, M.PR_NS, row - 1, 0, {
+					virt_text = { { "  " .. text, "Comment" } },
+					virt_text_pos = "eol",
+				})
+			elseif text == nil then
+				github.fetch(repo, number, function()
+					if not session.pr_scheduled then
+						session.pr_scheduled = true
+						vim.schedule(function()
+							session.pr_scheduled = false
+							M.decorate_prs(session)
+						end)
+					end
+				end)
+			end
+		end
+	end
+end
+
 M.FILETYPE = "airtable"
 
--- Own filetype, highlighted with the markdown treesitter parser: markdown highlighting
--- without the user's markdown linters, LSPs, formatters and renderers attaching. They'd
--- flag the layout (blank lines, heading style) and a formatter rewriting the buffer on
--- `:w` would fight the read-only structure.
+--- Own filetype, highlighted with the markdown treesitter parser: markdown highlighting
+--- without the user's markdown linters, LSPs, formatters and renderers attaching. They'd
+--- flag the layout (blank lines, heading style) and a formatter rewriting the buffer on
+--- `:w` would fight the read-only structure.
 ---@param buf integer
 local function set_filetype(buf)
 	pcall(vim.treesitter.language.register, "markdown", M.FILETYPE)
 	vim.bo[buf].filetype = M.FILETYPE
-	-- Formatters configured for every filetype: opt out (conform / LazyVim conventions).
+	--- Formatters configured for every filetype: opt out (conform / LazyVim conventions).
 	vim.b[buf].disable_autoformat = true
 	vim.b[buf].autoformat = false
 	if not pcall(vim.treesitter.start, buf, "markdown") then
@@ -511,7 +697,7 @@ end
 ---@return AirtableSession
 local function create_session(record, schema)
 	local buf = vim.api.nvim_create_buf(false, true)
-	-- acwrite: `:w` runs BufWriteCmd (save now), and 'modified' tracks unsaved edits.
+	--- acwrite: `:w` runs BufWriteCmd (save now), and 'modified' tracks unsaved edits.
 	vim.bo[buf].buftype = "acwrite"
 	vim.bo[buf].bufhidden = "hide"
 	vim.bo[buf].swapfile = false
@@ -529,9 +715,12 @@ local function create_session(record, schema)
 		pending = false,
 		has_saved = false,
 		closed = false,
+		folded = {},
+		fold_version = 0,
 	}
 	session.on_saved = function()
 		update_name(session)
+		M.decorate_prs(session)
 	end
 	sessions[buf] = session
 	buffers_by_record[record.id] = buf
@@ -545,7 +734,7 @@ end
 
 local warned_types = {}
 
--- `type = "text"` only works for fields whose value is text (or a number).
+--- `type = "text"` only works for fields whose value is text (or a number).
 ---@param schema table<string, AirtableFieldInfo>
 local function warn_unsupported_types(schema)
 	for _, entry in ipairs(config.options.buffer.editable or {}) do
@@ -567,8 +756,8 @@ local function warn_unsupported_types(schema)
 	end
 end
 
--- Field types tell single-line fields apart and reject non-text ones; choices color
--- select values. Cached, so one request per session at most.
+--- Field types tell single-line fields apart and reject non-text ones; choices color
+--- select values. Cached, so one request per session at most.
 local function with_schema(callback)
 	api.get_fields(function(schema, err)
 		if err then
@@ -581,8 +770,26 @@ local function with_schema(callback)
 	end)
 end
 
+---Shows the record's buffer: in the window already showing it in this tab page, else
+---in the current window, or in a new one to the right with `split`.
+---@param session AirtableSession
+---@param split boolean?
+local function show(session, split)
+	if split then
+		vim.cmd("rightbelow vsplit")
+	else
+		local win = windows_of(session)[1]
+		if win then
+			vim.api.nvim_set_current_win(win)
+			return
+		end
+	end
+	vim.api.nvim_set_current_buf(session.buf)
+end
+
 ---@param record_id string
----@param opts { focus_field: string? }? focus_field: put the cursor in that field, in insert mode
+---@param opts { focus_field: string?, split: boolean? }? focus_field: put the cursor in that
+---  field, in insert mode. split: open it in a vertical split to the right.
 function M.open(record_id, opts)
 	opts = opts or {}
 	notify.loading("fetching the record…")
@@ -609,7 +816,7 @@ function M.open(record_id, opts)
 				session = create_session(record, schema)
 			end
 
-			vim.api.nvim_set_current_buf(session.buf)
+			show(session, opts.split)
 			update_gate(session)
 			if opts.focus_field then
 				M.focus_field(session, opts.focus_field)

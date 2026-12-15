@@ -72,7 +72,12 @@
 ---@field short_date_with_year string? Used when the date's year differs from the
 ---  current year. Default: "{DD}/{MM}/{YYYY}"
 
+---@alias AirtableCopyFormat 'url'|'markdown'|'title_url'
+
 ---@class AirtableConfig
+---@field copy_format AirtableCopyFormat What "Copy record URL" copies: the URL, `[title](url)`
+---  or `title — url`. The title is the `buffer.name.field` value.
+---@field keys table<string, string> Action id -> key. Unmapped by default; see README.
 ---@field token_env string Env var name holding the Airtable token
 ---@field base_id string
 ---@field table_name string
@@ -89,6 +94,8 @@ local notify = require("airtable.notify").notify
 
 ---@type AirtableConfig
 local defaults = {
+	copy_format = "url",
+	keys = {},
 	token_env = "AIRTABLE_TOKEN",
 	base_id = "",
 	table_name = "",
@@ -119,8 +126,8 @@ local function escape_formula_string(value)
 	return (value:gsub("'", "\\'"))
 end
 
--- Default: FIND/ARRAYJOIN so this works on both plain and array-shaped fields.
--- only=true: exact `=` match instead.
+--- Default: FIND/ARRAYJOIN so this works on both plain and array-shaped fields.
+--- only=true: exact `=` match instead.
 local function single_match_formula(field, value, only)
 	local escaped = escape_formula_string(tostring(value))
 	if only then
@@ -139,8 +146,8 @@ local function condition_formula(condition)
 	return single_match_formula(condition.field, condition.value, condition.only)
 end
 
--- by = 'email' conditions can't be turned into a formula (Airtable's formula engine
--- can't see a collaborator's email) — they're applied client-side, see M.filter_records.
+--- by = 'email' conditions can't be turned into a formula (Airtable's formula engine
+--- can't see a collaborator's email) — they're applied client-side, see M.filter_records.
 local function formula_eligible(condition)
 	return condition.by ~= "email"
 end
@@ -157,8 +164,8 @@ local function build_formula(picker)
 	return string.format("AND(%s)", table.concat(parts, ", "))
 end
 
--- Mirrors condition_formula's semantics so client-side matching (result_line_prefix)
--- behaves the same as the server-side formula.
+--- Mirrors condition_formula's semantics so client-side matching (result_line_prefix)
+--- behaves the same as the server-side formula.
 local function value_matches(actual_text, expected, only)
 	expected = tostring(expected)
 	if only then
@@ -167,8 +174,8 @@ local function value_matches(actual_text, expected, only)
 	return actual_text:find(expected, 1, true) ~= nil
 end
 
--- Extracts the email(s) from a raw collaborator field value: {id,email,name} (single)
--- or an array of those. Always an exact match — "contains" doesn't make sense for emails.
+--- Extracts the email(s) from a raw collaborator field value: {id,email,name} (single)
+--- or an array of those. Always an exact match — "contains" doesn't make sense for emails.
 local function emails_from_field(raw_value)
 	if type(raw_value) ~= "table" then
 		return {}
@@ -208,7 +215,7 @@ function M.matches_condition(record, condition)
 		return email_matches(raw_value, condition.value)
 	end
 
-	-- Required here: airtable.format requires this module.
+	--- Required here: airtable.format requires this module.
 	local actual_text = require("airtable.format").field(record.fields[condition.field])
 
 	if type(condition.value) == "table" then
@@ -222,9 +229,9 @@ function M.matches_condition(record, condition)
 	return value_matches(actual_text, condition.value, condition.only)
 end
 
--- Applies a picker's by='email' filter conditions to an already-fetched records list
--- (the only conditions not already covered by the API-side formula). AND-ed together,
--- same as the formula, so combining an email filter with a regular one narrows results.
+--- Applies a picker's by='email' filter conditions to an already-fetched records list
+--- (the only conditions not already covered by the API-side formula). AND-ed together,
+--- same as the formula, so combining an email filter with a regular one narrows results.
 ---@param records AirtableRecord[]
 ---@param picker AirtablePicker
 ---@return AirtableRecord[]
@@ -258,6 +265,8 @@ function M.resolve_prefix_icon(record, picker)
 	end
 	return ""
 end
+
+M.COPY_FORMATS = { "url", "markdown", "title_url" }
 
 local DATE_FORMATS = { "datetime", "date", "time", "short_date", "relative" }
 
@@ -380,6 +389,23 @@ function M.setup(opts)
 		end
 	end
 
+	if not vim.tbl_contains(M.COPY_FORMATS, M.options.copy_format) then
+		notify(
+			"Config Error",
+			string.format(
+				'"copy_format" must be one of: %s (got "%s")',
+				table.concat(M.COPY_FORMATS, ", "),
+				tostring(M.options.copy_format)
+			),
+			vim.log.levels.ERROR
+		)
+		M.options.copy_format = defaults.copy_format
+	end
+	if type(M.options.keys) ~= "table" then
+		notify("Config Error", '"keys" must be a table of action id -> key', vim.log.levels.ERROR)
+		M.options.keys = {}
+	end
+
 	local autosave = M.options.buffer.autosave
 	if type(autosave) ~= "table" then
 		notify("Config Error", '"buffer.autosave" must be a table', vim.log.levels.ERROR)
@@ -431,8 +457,8 @@ function M.is_inline_editable(field)
 	return entry ~= nil and entry.type == "text"
 end
 
--- The H1 field. Case-insensitive, like section styling (`airtable.style.classify`),
--- so human-readable keys such as "Title" work.
+--- The H1 field. Case-insensitive, like section styling (`airtable.style.classify`),
+--- so human-readable keys such as "Title" work.
 ---@param key any
 ---@return boolean
 function M.is_title_key(key)

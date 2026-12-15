@@ -35,7 +35,7 @@ M.SCHEMA.Status.choices = {
 	{ name = "Done", color = "greenBright" },
 }
 
--- Silences toasts and records them instead.
+--- Silences toasts and records them instead.
 function M.capture_notifications()
 	local notified = {}
 	local original = vim.notify
@@ -70,7 +70,7 @@ function M.record(fields, id)
 	return { id = id or "recTEST1", createdTime = "2026-01-01T00:00:00.000Z", fields = fields }
 end
 
--- Replaces module functions for the duration of a test; call the result to restore.
+--- Replaces module functions for the duration of a test; call the result to restore.
 ---@param mod table
 ---@param replacements table<string, function>
 function M.stub(mod, replacements)
@@ -95,6 +95,67 @@ function M.find_row(lines, text)
 			return i - 1
 		end
 	end
+end
+
+--- Empties the fake clipboard (see tests/minimal_init.lua) and reads it: `.text` is
+--- what was copied to the `+` register.
+---@return { text: string? } clipboard, restore: fun()
+function M.capture_clipboard()
+	_G.AIRTABLE_TEST_CLIPBOARD = { lines = {}, regtype = "v" }
+	local clipboard = setmetatable({}, {
+		__index = function(_, key)
+			if key == "text" then
+				local lines = _G.AIRTABLE_TEST_CLIPBOARD.lines
+				return #lines > 0 and table.concat(lines, "\n") or nil
+			end
+		end,
+	})
+	return clipboard, function()
+		_G.AIRTABLE_TEST_CLIPBOARD = { lines = {}, regtype = "v" }
+	end
+end
+
+--- A headless script never enters Insert mode (that needs the main loop): fakes the mode
+--- Neovim reports and records the commands that would start or stop Insert mode.
+---@param mode string? the mode to report ("i" by default)
+---@return { calls: string[], set: fun(mode: string), restore: fun() }
+function M.fake_mode(mode)
+	local fake = { calls = {} }
+	local current = mode or "i"
+	local original_get_mode, original_cmd = vim.api.nvim_get_mode, vim.cmd
+	vim.api.nvim_get_mode = function()
+		return { mode = current, blocking = false }
+	end
+	local function record(command)
+		table.insert(fake.calls, command)
+		current = command == "stopinsert" and "n" or "i"
+	end
+	vim.cmd = setmetatable({}, {
+		--- honcho.focus calls `vim.cmd.stopinsert()`, the plugin's code `vim.cmd("stopinsert")`.
+		__index = function(_, name)
+			if name == "stopinsert" then
+				return function()
+					record("stopinsert")
+				end
+			end
+			return original_cmd[name]
+		end,
+		__call = function(_, command, ...)
+			if command == "startinsert" or command == "startinsert!" or command == "stopinsert" then
+				record(command)
+				return
+			end
+			return original_cmd(command, ...)
+		end,
+	})
+	function fake.set(new_mode)
+		current = new_mode
+	end
+	function fake.restore()
+		vim.api.nvim_get_mode = original_get_mode
+		vim.cmd = original_cmd
+	end
+	return fake
 end
 
 ---@param condition fun(): boolean

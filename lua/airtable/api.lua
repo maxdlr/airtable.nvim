@@ -13,8 +13,8 @@ local API_URL = "https://api.airtable.com/v0"
 ---@field category string
 ---@field message string
 
--- RFC 3986 percent-encoding for path segments (table name can contain
--- spaces/emoji/non-ASCII; plenary.curl's `query` option only encodes query values).
+--- RFC 3986 percent-encoding for path segments (table name can contain
+--- spaces/emoji/non-ASCII; plenary.curl's `query` option only encodes query values).
 local function encode_path_segment(segment)
 	return (segment:gsub("([^%w%-%.%_%~])", function(c)
 		return string.format("%%%02X", c:byte())
@@ -45,7 +45,7 @@ local function list_query(formula, sort, offset)
 	return query
 end
 
--- vim.json.decode turns JSON null into vim.NIL (truthy in `if`), not Lua nil.
+--- vim.json.decode turns JSON null into vim.NIL (truthy in `if`), not Lua nil.
 local function next_offset(decoded)
 	local offset = decoded.offset
 	if offset == nil or offset == vim.NIL then
@@ -73,9 +73,9 @@ local function handle_response(response)
 	return decoded, nil
 end
 
--- Single entry point for every HTTP call. With a callback it's async (callback runs on
--- the main loop); without one it blocks and returns (decoded, err) — only used where
--- we must not lose data, e.g. saving pending edits on :w or when Neovim exits.
+--- Single entry point for every HTTP call. With a callback it's async (callback runs on
+--- the main loop); without one it blocks and returns (decoded, err) — only used where
+--- we must not lose data, e.g. saving pending edits on :w or when Neovim exits.
 ---@param method 'get'|'patch'
 ---@param url string
 ---@param opts { query: table?, body: table? }
@@ -111,7 +111,7 @@ local function request(method, url, opts, callback)
 		query = opts.query,
 		headers = headers,
 		body = body,
-		-- "-g": disable curl's URL globbing, or "[" / "]" in sort[0][field] breaks the request.
+		--- "-g": disable curl's URL globbing, or "[" / "]" in sort[0][field] breaks the request.
 		raw = { "-g" },
 	}
 
@@ -137,7 +137,7 @@ local function request(method, url, opts, callback)
 	return handle_response(response)
 end
 
--- Follows Airtable's `offset` pagination, collecting `decoded[list_key]` from each page.
+--- Follows Airtable's `offset` pagination, collecting `decoded[list_key]` from each page.
 local function fetch_all(url, list_key, make_query, callback)
 	local items = {}
 	local function fetch_page(offset)
@@ -164,20 +164,20 @@ function M.list_records(formula, sort, callback)
 	end, callback)
 end
 
--- Airtable's comments endpoint 422s on a `sort` param, unlike the records endpoint,
--- and returns { comments: [...] } instead of { records: [...] }.
+--- Airtable's comments endpoint 422s on a `sort` param, unlike the records endpoint,
+--- and returns { comments: [...] } instead of { records: [...] }.
 function M.list_record_comments(record_id, callback)
 	fetch_all(record_path(record_id) .. "/comments", "comments", function(offset)
 		return list_query(nil, nil, offset)
 	end, callback)
 end
 
--- Returns the record object directly, not { records: [...] }.
+--- Returns the record object directly, not { records: [...] }.
 function M.get_record(record_id, callback)
 	request("get", record_path(record_id), {}, callback)
 end
 
--- base_id -> table schema, cached for the session.
+--- base_id -> table schema, cached for the session.
 local table_schema_cache = {}
 
 local function get_table_schema(callback)
@@ -207,7 +207,7 @@ local function get_table_schema(callback)
 	end)
 end
 
--- Record URLs use the table id (tblXXX), not its display name.
+--- Record URLs use the table id (tblXXX), not its display name.
 function M.get_table_id(callback)
 	get_table_schema(function(table_info, err)
 		if err then
@@ -244,8 +244,8 @@ function M.get_fields(callback)
 	end)
 end
 
--- PATCH leaves every field not in `fields` untouched. Without a callback, blocks and
--- returns (record, err).
+--- PATCH leaves every field not in `fields` untouched. Without a callback, blocks and
+--- returns (record, err).
 ---@param record_id string
 ---@param fields table<string, any>
 ---@param callback fun(record: AirtableRecord?, err: AirtableError?)?
@@ -266,9 +266,31 @@ function M.record_url(record_id, callback)
 	end)
 end
 
--- Test hook: drops the cached schema.
+---@type { id: string, email: string? }?
+local viewer_cache
+
+---Who the token belongs to (`/meta/whoami`), cached for the session. `email` needs the
+---`user.email:read` scope.
+---@param callback fun(viewer: { id: string, email: string? }?, err: AirtableError?)
+function M.whoami(callback)
+	if viewer_cache then
+		callback(viewer_cache, nil)
+		return
+	end
+	request("get", API_URL .. "/meta/whoami", {}, function(decoded, err)
+		if err then
+			callback(nil, err)
+			return
+		end
+		viewer_cache = decoded
+		callback(decoded, nil)
+	end)
+end
+
+---Test hook: drops the cached schema and viewer.
 function M._reset_cache()
 	table_schema_cache = {}
+	viewer_cache = nil
 end
 
 return M

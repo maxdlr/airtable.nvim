@@ -1,29 +1,72 @@
--- Shared look: menu colors and icons, select-choice colors, and how a field key is
--- rendered.
+--- Shared look: highlight groups, menu colors and icons, select-choice colors, and how
+--- a field key is rendered.
 
 local M = {}
 
----Menu rows by what they do.
+---Menu rows by what they do: highlight groups, so any colorscheme works.
 M.MENU = {
-	navigate = "#86B7FF",
-	edit = "#FFB443",
-	browser = "#6BFFFF",
-	copy = "#D7FF36",
-	muted = "#8B949E",
+	navigate = "AirtableMenuNavigate",
+	edit = "AirtableMenuEdit",
+	browser = "AirtableMenuBrowser",
+	copy = "AirtableMenuCopy",
+	muted = "AirtableMenuMuted",
 }
 
+---@type table<string, string> group -> theme group it is linked to
+local LINKS = {
+	AirtableMenuNavigate = "Function",
+	AirtableMenuEdit = "DiagnosticWarn",
+	AirtableMenuBrowser = "DiagnosticHint",
+	AirtableMenuCopy = "String",
+	AirtableMenuMuted = "Comment",
+	AirtableValue1 = "Function",
+	AirtableValue2 = "String",
+	AirtableValue3 = "DiagnosticWarn",
+	AirtableValue4 = "DiagnosticError",
+	AirtableValue5 = "Keyword",
+	AirtableValue6 = "DiagnosticHint",
+	AirtableValue7 = "Constant",
+	AirtableEmpty = "Comment",
+}
+
+---@param name string
+---@return table
+local function attrs_of(name)
+	return vim.api.nvim_get_hl(0, { name = name, link = false })
+end
+
+---Defines the plugin's groups, without overriding the user's (`default = true`).
+function M.setup_highlights()
+	for group, target in pairs(LINKS) do
+		vim.api.nvim_set_hl(0, group, { link = target, default = true })
+	end
+	local title = attrs_of("Title")
+	vim.api.nvim_set_hl(0, "AirtableSection", { fg = title.fg, bg = title.bg, bold = true, default = true })
+	vim.api.nvim_set_hl(0, "AirtableRule", { fg = attrs_of("Comment").fg, italic = false, default = true })
+end
+
+M.setup_highlights()
+
+--- `:colorscheme` clears every group.
+vim.api.nvim_create_autocmd("ColorScheme", {
+	group = vim.api.nvim_create_augroup("airtable_style", { clear = true }),
+	callback = M.setup_highlights,
+})
+
 M.ICONS = {
-	record = "\239\133\156", -- nf-fa-file_text, U+F15C
-	browser = "\239\130\172", -- nf-fa-globe, U+F0AC
-	copy = "\239\131\133", -- nf-fa-copy, U+F0C5
-	refresh = "\239\128\161", -- nf-fa-refresh, U+F021
-	comments = "\239\130\134", -- nf-fa-comments, U+F086
-	edit_text = "\243\176\143\171", -- nf-md-pencil, U+F03EB
-	edit_select = "\239\133\144", -- nf-fa-caret_square_o_down, U+F150
-	link = "\239\130\142", -- nf-fa-external_link, U+F08E
-	picker = "\239\131\142", -- nf-fa-table, U+F0CE
-	resume = "\239\135\154", -- nf-fa-history, U+F1DA
-	pull_request = "\239\144\135", -- nf-oct-git_pull_request, U+F407
+	record = "\239\133\156", --- nf-fa-file_text, U+F15C
+	browser = "\239\130\172", --- nf-fa-globe, U+F0AC
+	copy = "\239\131\133", --- nf-fa-copy, U+F0C5
+	refresh = "\239\128\161", --- nf-fa-refresh, U+F021
+	comments = "\239\130\134", --- nf-fa-comments, U+F086
+	edit_text = "\243\176\143\171", --- nf-md-pencil, U+F03EB
+	edit_select = "\239\133\144", --- nf-fa-caret_square_o_down, U+F150
+	link = "\239\130\142", --- nf-fa-external_link, U+F08E
+	picker = "\239\131\142", --- nf-fa-table, U+F0CE
+	resume = "\239\135\154", --- nf-fa-history, U+F1DA
+	split = "\239\131\155", --- nf-fa-columns, U+F0DB
+	help = "\239\129\153", --- nf-fa-question_circle, U+F059
+	pull_request = "\239\144\135", --- nf-oct-git_pull_request, U+F407
 }
 
 ---The colors a select choice can have in Airtable (the schema's `choice.color`).
@@ -70,12 +113,15 @@ M.CHOICE_COLORS = {
 	grayDark1 = "#444444",
 }
 
--- For values without an Airtable color (collaborators, links, plain text).
-local FALLBACK_PALETTE = { "#7AA2F7", "#9ECE6A", "#E0AF68", "#F7768E", "#BB9AF7", "#7DCFFF", "#FF9E64" }
+---For values without an Airtable color (collaborators, links, plain text).
+local FALLBACK_PALETTE = {}
+for i = 1, 7 do
+	FALLBACK_PALETTE[i] = "AirtableValue" .. i
+end
 
 ---The same value always gets the same color.
 ---@param value string
----@return string hex
+---@return string highlight group
 function M.color_for_value(value)
 	local hash = 0
 	for i = 1, #value do
@@ -86,15 +132,15 @@ end
 
 ---@param choice_color string? Airtable color name
 ---@param value string
----@return string hex
+---@return string hex or highlight group
 function M.value_color(choice_color, value)
 	return M.CHOICE_COLORS[choice_color or ""] or M.color_for_value(value)
 end
 
 ---@alias AirtableSectionStyle 'pill'|'heading'|'plain'
 
--- Whole words of the key, a trailing "s" allowed: "Reviewers" is a pill, "Paid" isn't
--- an id.
+--- Whole words of the key, a trailing "s" allowed: "Reviewers" is a pill, "Paid" isn't
+--- an id.
 local PILL_WORDS = { "status", "assignee", "reviewer", "type", "priority", "label", "squad", "application" }
 local HEADING_WORDS = { "name", "title", "id" }
 

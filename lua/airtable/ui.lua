@@ -1,4 +1,4 @@
--- Highlight builders degrade to plain text on a bad color instead of breaking a render.
+--- Highlight builders degrade to plain text on a bad color instead of breaking a render.
 
 local M = {}
 
@@ -39,7 +39,7 @@ function M.fg(color, fallback)
 	return hl_cache[key]
 end
 
--- With a black or white foreground, whichever reads on the color.
+--- With a black or white foreground, whichever reads on the color.
 ---@param color string hex
 ---@return string
 function M.bg(color)
@@ -58,7 +58,7 @@ function M.bg(color)
 	return hl_cache[key]
 end
 
--- Highlight groups are wiped by `:colorscheme`; recreate ours on the next use.
+--- Highlight groups are wiped by `:colorscheme`; recreate ours on the next use.
 vim.api.nvim_create_autocmd("ColorScheme", {
 	group = vim.api.nvim_create_augroup("airtable_ui", { clear = true }),
 	callback = function()
@@ -66,21 +66,35 @@ vim.api.nvim_create_autocmd("ColorScheme", {
 	end,
 })
 
--- Powerline rounded caps (U+E0B6 / U+E0B4).
+--- Powerline rounded caps (U+E0B6 / U+E0B4).
 local LEFT_CAP = "\238\130\182"
 local RIGHT_CAP = "\238\130\180"
 
+---A hex color as is; a highlight group by its foreground.
+---@param color string hex or highlight group
+---@return string? hex
+local function resolve_hex(color)
+	if normalize_hex(color) then
+		return color
+	end
+	local ok, attrs = pcall(vim.api.nvim_get_hl, 0, { name = color, link = false })
+	if ok and attrs and attrs.fg then
+		return string.format("#%06x", attrs.fg)
+	end
+end
+
 ---@param text string
----@param color string hex
+---@param color string hex or highlight group
 ---@return { [1]: string, [2]: string }[]
 function M.pill(text, color)
-	if not normalize_hex(color) then
+	local hex = resolve_hex(color)
+	if not hex then
 		return { { " " .. text .. " ", "Normal" } }
 	end
 	return {
-		{ LEFT_CAP, M.fg(color) },
-		{ " " .. text .. " ", M.bg(color) },
-		{ RIGHT_CAP, M.fg(color) },
+		{ LEFT_CAP, M.fg(hex) },
+		{ " " .. text .. " ", M.bg(hex) },
+		{ RIGHT_CAP, M.fg(hex) },
 	}
 end
 

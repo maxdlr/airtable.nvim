@@ -1,10 +1,10 @@
--- Editable regions of a record buffer, tracked by range extmarks so they follow the
--- user's edits. The start mark sticks left and the end mark sticks right, so text
--- typed at either edge (including `o`/`O` on a block's first/last line) stays inside.
---
--- Everything outside the regions is "static": it must never change. Neovim has no
--- read-only ranges, so view.lua gates 'modifiable' on cursor position and uses
--- `static_text` as a backstop for edits that cross a boundary (e.g. `dG`).
+--- Editable regions of a record buffer, tracked by range extmarks so they follow the
+--- user's edits. The start mark sticks left and the end mark sticks right, so text
+--- typed at either edge (including `o`/`O` on a block's first/last line) stays inside.
+---
+--- Everything outside the regions is "static": it must never change. Neovim has no
+--- read-only ranges, so view.lua gates 'modifiable' on cursor position and uses
+--- `static_text` as a backstop for edits that cross a boundary (e.g. `dG`).
 
 local M = {}
 
@@ -64,11 +64,11 @@ function M.restore_ranges(buf, regions, ranges)
 	end
 end
 
--- Deleting a block's last line (`dd`) drags its end mark onto col 0 of the following
--- line, swallowing a line break that belongs to the static text after it. Pulls the
--- end back to the end of the previous line.
--- Only a repair attempt: a value ending in "\n" legitimately ends at col 0 of its
--- last (empty) line, so callers must check the static text still matches after this.
+--- Deleting a block's last line (`dd`) drags its end mark onto col 0 of the following
+--- line, swallowing a line break that belongs to the static text after it. Pulls the
+--- end back to the end of the previous line.
+--- Only a repair attempt: a value ending in "\n" legitimately ends at col 0 of its
+--- last (empty) line, so callers must check the static text still matches after this.
 function M.normalize(buf, regions)
 	for _, region in ipairs(regions) do
 		if region.kind == "block" then
@@ -81,10 +81,10 @@ function M.normalize(buf, regions)
 	end
 end
 
--- Whole lines added next to a region (`o` / insert-mode <CR> on its last line, `O` on
--- a block's first line, linewise `p`/`P`) are appended as lines, not as a line break
--- inside the extmark, so they land just outside it. Pull them in, but only when doing
--- so makes the static text exactly what it was: then they can only be the user's.
+--- Whole lines added next to a region (`o` / insert-mode <CR> on its last line, `O` on
+--- a block's first line, linewise `p`/`P`) are appended as lines, not as a line break
+--- inside the extmark, so they land just outside it. Pull them in, but only when doing
+--- so makes the static text exactly what it was: then they can only be the user's.
 ---@param expected_static string
 ---@param added integer Lines added since `expected_static` was taken
 ---@return boolean absorbed
@@ -147,9 +147,9 @@ local function sorted_ranges(buf, regions)
 	return ranges
 end
 
--- The buffer's text with every region cut out, pieces joined by "\0". Compared before
--- and after a change to detect edits to static text. nil if regions overlap or are out
--- of order (only possible after a boundary-crossing edit, so also a violation).
+--- The buffer's text with every region cut out, pieces joined by "\0". Compared before
+--- and after a change to detect edits to static text. nil if regions overlap or are out
+--- of order (only possible after a boundary-crossing edit, so also a violation).
 ---@return string?
 function M.static_text(buf, regions)
 	local pieces = {}
@@ -170,8 +170,8 @@ function M.static_text(buf, regions)
 	return table.concat(pieces, "\0")
 end
 
--- Region containing a 0-based (row, col). The end is inclusive so the insert-mode
--- cursor sitting just past the last character still counts as inside.
+--- Region containing a 0-based (row, col). The end is inclusive so the insert-mode
+--- cursor sitting just past the last character still counts as inside.
 ---@return AirtableRegion?
 function M.at(buf, regions, row, col)
 	for _, region in ipairs(regions) do
@@ -199,9 +199,9 @@ function M.is_at_end(buf, region, row, col)
 	return row == er and col == ec
 end
 
--- Decorations that depend on a region's current extent: left borders on every row of
--- a block (new rows from `o` need one too), text highlight, and the empty placeholder.
--- Cheap enough to redraw after every change.
+--- Decorations that depend on a region's current extent: left borders on every row of
+--- a block (new rows from `o` need one too), text highlight, and the empty placeholder.
+--- Cheap enough to redraw after every change.
 function M.decorate(buf, regions)
 	vim.api.nvim_buf_clear_namespace(buf, M.DECOR_NS, 0, -1)
 	for _, region in ipairs(regions) do
@@ -224,7 +224,7 @@ function M.decorate(buf, regions)
 		end
 		if sr == er and sc == ec then
 			pcall(vim.api.nvim_buf_set_extmark, buf, M.DECOR_NS, sr, sc, {
-				virt_text = { { region.placeholder or "", "Comment" } },
+				virt_text = { { region.placeholder or "", "AirtableEmpty" } },
 				virt_text_pos = "eol",
 			})
 		end

@@ -1,5 +1,5 @@
--- Editing a field outside the record buffer: select fields from their choices, text
--- fields the buffer doesn't show in a compose float.
+--- Editing a field outside the record buffer: select fields from their choices, text
+--- fields the buffer doesn't show in a compose float.
 
 local api = require("airtable.api")
 local autosave = require("airtable.autosave")
@@ -90,13 +90,15 @@ end
 ---@param record AirtableRecord
 ---@param field string
 ---@param on_updated fun(record: AirtableRecord)
-function M.text(record, field, on_updated)
+---@param origin AirtableFocus? where the cursor goes back to when the float closes
+function M.text(record, field, on_updated, origin)
 	api.get_fields(function(fields)
 		local field_type = fields and fields[field] and fields[field].type
 		local single_line = render.SINGLE_LINE_TYPES[field_type or ""] == true
 		compose.open({
 			key = record.id .. ":" .. field,
 			title = field,
+			origin = origin,
 			lines = vim.split(format.field(record.fields[field]), "\n", { plain = true }),
 			save = function(text, done)
 				if single_line then

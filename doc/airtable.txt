@@ -35,7 +35,8 @@ the table schema (field types, select choices) for the session.
   - plenary.nvim (HTTP, through `plenary.curl`)
   - `curl` in the `PATH`
   - snacks.nvim (pickers)
-  - honcho.nvim, API version 1 (menus and choices)
+  - honcho.nvim, API version 1 with its focus and float parts (menus,
+    choices)
   - a Nerd Font, for the menu icons and pills
   - optional: prs.nvim, for the GitHub pull request links of a record
     (|airtable-github|)
@@ -63,6 +64,8 @@ when either is empty. These are the defaults:
       table_name = "",
       page_size = 20,
       default_filter = "All records",
+      copy_format = "url",
+      keys = {},
       buffer = {
         name = { field = "Title" },
         fields = {
@@ -96,6 +99,11 @@ page_size           Records fetched per API page.
 default_filter      Name of the picker that |:Airtable| opens without an
                     argument.
 date_formats        Optional templates, see |airtable-dates|.
+copy_format         What every "Copy record URL" copies: "url" (default),
+                    "markdown" (`[title](url)`) or "title_url"
+                    (`title — url`). The title is the `buffer.name.field`
+                    value; a record without one copies the URL.
+keys                Action id -> key, see |airtable-keys|. Empty by default.
 menu.border_color   Border color of every menu.
 buffer.name         `{ field = "Title" }`: the buffer is named
                     "Airtable: <value of that field>".
@@ -163,10 +171,21 @@ Typing in a picker fuzzy-matches the visible result line. Prefix the query
 with `--` to search the full content of every `buffer.fields` value instead.
 Both are local: no extra API call.
 
-<CR> on a record opens an action menu: open the record, open it in the
-browser, copy its URL, browse its comments, and an edit action for every
+The title shows the number of records, e.g. "Mine · 12", and a spinner while
+they load.
+
+<Tab> selects a record (snacks.nvim selection). <CR> on a record opens an
+action menu: open the record, open it in a split to the right, open it in the
+browser, copy its URL, "Copy N URLs" when records are selected (one per line,
+in `copy_format`), browse its comments, and an edit action for every
 `buffer.editable` entry. Every action keeps the picker open, except opening
-the record buffer.
+the record buffer, and gives the focus back to where it was.
+
+Pasting an Airtable record URL, or a record id (`rec` and 14 characters), in
+the search and pressing <CR> opens that record directly, even though nothing
+in the list matches it. The picker is closed first. This is done on confirm,
+not as a picker action: the URL matches no row, so <CR> is the one key that
+always reaches the plugin.
 
 ================================================================================
 7. THE RECORD BUFFER                                         *airtable-record*
@@ -178,10 +197,27 @@ styled from its key: keys containing `status`, `assignee`, `reviewer`, `type`,
 containing `name`, `title` or `id` get heading emphasis; the rest is plain
 text with a left border bar.
 
+Sections are separated by a faint virtual line (`AirtableRule`), and their
+headers use `AirtableSection`. If the table has a "last modified time" field,
+the line under the title shows "updated 2d ago"; without one, nothing shows.
+Empty values use `AirtableEmpty`.
+
+`za` folds the section under the cursor into one line (its name, the start of
+its value and its number of lines), or unfolds it. This uses folds only: the
+text is never changed. `q` saves what is pending, then closes the record
+(`:bdelete`; the window stays if it is the last one). `?` lists the keys and
+the actions of the menu in a float.
+
+Opening a record that a window of the current tab page already shows focuses
+that window.
+
                                                             *airtable-github*
 With prs.nvim installed, links to GitHub pull requests get the `K` and `gb`
 keys (|airtable-keymaps|), and the <CR> menu offers "Open PR in a buffer".
-Without it, none of this exists.
+Next to each such link in the record, a faint text shows the PR's state, CI
+and review ("open · CI ✓ · approved"). It is fetched in the background, once
+per PR per session; |airtable-keys| `refresh` fetches it again. Without
+prs.nvim, none of this exists.
 
 ================================================================================
 8. EDITING FIELDS                                           *airtable-editing*
@@ -207,12 +243,17 @@ In the record buffer (buffer-local):
 
   <CR>      Actions, the field under the cursor first.
   go        Open the URL under the cursor.
-  e         On a `select` field: pick a new value. Elsewhere: the motion.
+  za        Fold or unfold the section under the cursor.
+  q         Save, then close the record.
+  ?         Help: the keys and actions.
   K         With prs.nvim, on a PR link: its details in a float. Elsewhere:
             the usual `K`.
   gb        With prs.nvim, on a PR link: open it in a prs.nvim buffer.
   o, O      Refused on a single-line field.
   :w        Save pending text edits now.
+
+Every menu action can also be bound, see |airtable-keys|. Floats that only
+show information (help, comments) close with `q` or <Esc>.
 
 In insert mode, <CR>, <BS> and <Del> are guarded so that a field cannot gain a
 line break (single-line fields) or merge with the read-only text around it.
@@ -221,6 +262,29 @@ In the editing float of a text field:
 
   <C-CR>    Save (needs a terminal that sends it distinctly).
   q         Close, keeping the text as a draft.
+
+                                                              *airtable-keys*
+The `keys` option binds menu actions to keys; nothing is bound by default.
+`keys = { open_split = "<leader>as" }` binds it in the record buffer and in the
+picker (its list and its input). Each action is also a normal-mode <Plug>
+mapping for the record buffer, `<Plug>(airtable-open-split)`, named after its
+id with dashes.
+
+  id            Where           Action
+  open          picker          Open the record.
+  open_split    both            Open it in a split to the right.
+  browser       both            Open it in the browser.
+  copy_url      both            Copy its URL, in `copy_format`.
+  copy_urls     picker          Copy the selected records' URLs.
+  comments      both            Browse its comments.
+  refresh       record buffer   Reload the record.
+  help          record buffer   The help float.
+  fold          record buffer   Fold or unfold the section (`za`).
+  open_link     record buffer   Open the link in the field under the cursor.
+  open_pr       record buffer   Open that PR in a prs.nvim buffer.
+  copy_field    record buffer   Copy the field under the cursor.
+  edit:{field}  both            Edit that `buffer.editable` field, such as
+                                `["edit:Status"] = "<leader>es"`.
 
 ================================================================================
 10. LUA API                                                      *airtable-api*
@@ -241,6 +305,22 @@ require("airtable").menu()
 require("airtable").resume()
     Reopen the last viewed record, or the default picker.
 
+                                                    *airtable.open_record()*
+require("airtable").open_record({id_or_url}, {opts})
+    Open a record in a buffer. {id_or_url} is a record id (`rec...`) or a
+    record URL. With `{ split = true }`, in a vertical split to the right. A
+    record already shown in a window of this tab page is focused instead.
+
+                                                *airtable.parse_record_url()*
+require("airtable").parse_record_url({url})
+    The record id in an Airtable record URL, or nil.
+
+                                                      *airtable.pick_record()*
+require("airtable").pick_record({opts}, {on_pick})
+    Open a picker, the default one or `{ picker = "name" }`. Choosing a record
+    (<CR>, or pasting its URL) closes it and calls `on_pick(record_id, url)`
+    instead of showing the action menu. Nothing is written to Airtable.
+
                                                     *airtable.picker_names()*
 require("airtable").picker_names()
     The names of the configured pickers.
@@ -248,8 +328,25 @@ require("airtable").picker_names()
 ================================================================================
 11. HIGHLIGHTS                                            *airtable-highlights*
 
-Colors are turned into highlight groups on use, and recreated after
-|:colorscheme|:
+The plugin defines these groups with `default = true`, linked to groups of
+your colorscheme: define one yourself and yours wins. They are recreated
+after |:colorscheme|.
+
+  AirtableMenuNavigate Menu rows that open something (Function).
+  AirtableMenuEdit     Edit rows (DiagnosticWarn).
+  AirtableMenuBrowser  Browser and link rows (DiagnosticHint).
+  AirtableMenuCopy     Copy rows (String).
+  AirtableMenuMuted    Secondary rows (Comment).
+  AirtableValue1..7    Pills of values without an Airtable color, picked from
+                       the value's text: Function, String, DiagnosticWarn,
+                       DiagnosticError, Keyword, DiagnosticHint, Constant.
+                       Select values keep Airtable's own colors.
+  AirtableSection      Section headers: the foreground of Title, bold.
+  AirtableRule         The line between sections: the foreground of Comment,
+                       not italic.
+  AirtableEmpty        Empty values, in the picker and the buffer (Comment).
+
+Colors you give as hex values are turned into groups on use:
 
   AirtableFg{RRGGBB}   `fg` only, for a hex text color.
   AirtableBg{RRGGBB}   Pill background; black or white text, whichever reads.
