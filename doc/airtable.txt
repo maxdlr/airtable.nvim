@@ -115,6 +115,10 @@ buffer.autosave     `{ enabled, debounce_ms }`.
 buffer.style        Optional `{ section_border_character,
                     editable_section_border_color }`. Defaults: "▌" and
                     "#FFA500". The color must be a hex value.
+buffer.layout       The panes of the record, see |airtable-layout|. Absent
+                    by default: the panes are built from the fields.
+buffer.stack_below  Window width under which half panes stack in one
+                    column. Default: 100.
 pickers             List of pickers, see below.
 
                                                            *airtable-picker*
@@ -171,8 +175,8 @@ Typing in a picker fuzzy-matches the visible result line. Prefix the query
 with `--` to search the full content of every `buffer.fields` value instead.
 Both are local: no extra API call.
 
-The title shows the number of records, e.g. "Mine · 12", and a spinner while
-they load.
+The picker opens at once, with a spinner in its title while records load,
+then the number of records, e.g. "Mine · 12", or "no records".
 
 <Tab> selects a record (snacks.nvim selection). <CR> on a record opens an
 action menu: open the record, open it in a split to the right, open it in the
@@ -190,26 +194,60 @@ always reaches the plugin.
 ================================================================================
 7. THE RECORD BUFFER                                         *airtable-record*
 
-A record opens in a buffer of filetype `airtable`, highlighted with the
-markdown treesitter parser. Each `buffer.fields` entry becomes a section,
-styled from its key: keys containing `status`, `assignee`, `reviewer`, `type`,
-`priority`, `label`, `squad` or `application` become colored pills; keys
-containing `name`, `title` or `id` get heading emphasis; the rest is plain
-text with a left border bar.
+A record opens in a buffer of filetype `airtable`. It acts like any buffer for
+windows, splits, `:e` and `:b`, and `:w` saves it. Each window showing it is
+split into panes: floats anchored to the window, each a buffer highlighted
+with the markdown treesitter parser. The header is one line on top: the title,
+the save state (unsaved, saving, saved, not saved) and, if the table has a
+"last modified time" field, "updated 2d ago".
 
-Sections are separated by a faint virtual line (`AirtableRule`), and their
-headers use `AirtableSection`. If the table has a "last modified time" field,
-the line under the title shows "updated 2d ago"; without one, nothing shows.
-Empty values use `AirtableEmpty`.
+In a pane, each `buffer.fields` entry becomes a section, styled from its key:
+keys containing `status`, `assignee`, `reviewer`, `type`, `priority`,
+`label`, `squad` or `application` become colored pills; keys containing
+`name`, `title` or `id` get heading emphasis; the rest is plain text with a
+left border bar. A pane of one field shows no heading: its border title names
+it. Sections are separated by a faint virtual line (`AirtableRule`), and their
+headers use `AirtableSection`. Empty values use `AirtableEmpty`.
 
-`za` folds the section under the cursor into one line (its name, the start of
-its value and its number of lines), or unfolds it. This uses folds only: the
-text is never changed. `q` saves what is pending, then closes the record
-(`:bdelete`; the window stays if it is the last one). `?` lists the keys and
-the actions of the menu in a float.
+The record fits the window: no page scroll. Short panes take the rows their
+text needs; long panes (multiline and rich text fields) share the rows left.
+When they do not fit, the pane of the cursor opens in full and the others
+shrink, their border ending with a faint `+N lines`. A pane taller than the
+window alone takes it all and scrolls inside. <C-h>, <C-j>, <C-k> and <C-l>
+move between panes, and past the edge to the window beside.
+
+The comments pane, when the record has comments, lists them newest first,
+those mentioning you first, with DD/MM dates. It shows a loading line while
+they load. <CR> in it opens the record in the browser.
+
+`za` folds the pane of the cursor to one row, or unfolds it. `q` saves what is
+pending, then closes the record (`:bdelete`; the window stays if it is the
+last one). `?` lists the keys and the actions of the menu in a float.
 
 Opening a record that a window of the current tab page already shows focuses
 that window.
+
+                                                            *airtable-layout*
+Without `buffer.layout`, the panes come from facts only, never from names:
+the header holds the title field, then come the editable short fields, the
+editable long fields, the read-only short fields and the read-only long
+fields, each group a pane, empty groups skipped, the comments last. Editable
+means listed in `buffer.editable`; long means a multiline or rich text field.
+
+`buffer.layout` lists the panes instead, in order: >lua
+  layout = {
+    { title = "Ticket", fields = { "Status", "Assignee" }, width = "half" },
+    { title = "Links", fields = { "PR link" }, width = "half" },
+    { title = "Spec", fields = { "Description" } },
+    { comments = true },
+  }
+<
+`fields` are Airtable field names from `buffer.fields`. A name that is not
+there, or already in a pane, is skipped with a warning. Two consecutive
+`width = "half"` panes sit side by side, unless the window is narrower than
+`buffer.stack_below`. The fields of no pane go into a last "Other" pane, and
+the comments go last when the layout has no `{ comments = true }` pane. The
+title field is always in the header.
 
                                                             *airtable-github*
 With prs.nvim installed, links to GitHub pull requests get the `K` and `gb`
@@ -224,11 +262,11 @@ prs.nvim, none of this exists.
 
 This writes to Airtable. Only fields listed in `buffer.editable` can be edited.
 
-type = "text"       Edited directly in the record buffer. Saved
+type = "text"       Edited directly in its pane. Saved
                     `buffer.autosave.debounce_ms` after an edit in normal
                     mode or after leaving insert mode, on `:w`, when leaving
                     the buffer and when Neovim exits. Anything that is not an
-                    editable field is read-only. The title line shows the
+                    editable field is read-only. The header shows the
                     state: unsaved, saving, saved or not saved. A text field
                     absent from `buffer.fields` is edited in a float.
 type = "select"     Opens a picker of the field's choices. <CR> saves the
@@ -243,12 +281,14 @@ In the record buffer (buffer-local):
 
   <CR>      Actions, the field under the cursor first.
   go        Open the URL under the cursor.
-  za        Fold or unfold the section under the cursor.
+  za        Fold or unfold the pane of the cursor.
+  <C-hjkl>  Go to the pane on the left, below, above or on the right.
   q         Save, then close the record.
   ?         Help: the keys and actions.
   K         With prs.nvim, on a PR link: its details in a float. Elsewhere:
             the usual `K`.
-  gb        With prs.nvim, on a PR link: open it in a prs.nvim buffer.
+  gb        With prs.nvim, on a PR link or an `owner/repo#123` reference:
+            open it in a prs.nvim buffer.
   o, O      Refused on a single-line field.
   :w        Save pending text edits now.
 
@@ -279,7 +319,7 @@ id with dashes.
   comments      both            Browse its comments.
   refresh       record buffer   Reload the record.
   help          record buffer   The help float.
-  fold          record buffer   Fold or unfold the section (`za`).
+  fold          record buffer   Fold or unfold the pane (`za`).
   open_link     record buffer   Open the link in the field under the cursor.
   open_pr       record buffer   Open that PR in a prs.nvim buffer.
   copy_field    record buffer   Copy the field under the cursor.

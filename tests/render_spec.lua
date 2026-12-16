@@ -230,3 +230,87 @@ describe("render.layout", function()
 		assert.is_nil(bar_on(9)) -- read-only: unchanged, no bar
 	end)
 end)
+
+describe("render.layout rules", function()
+	local FIELDS = {
+		{ key = "title", field = "Title" },
+		{ key = "description", field = "Description" },
+		{ key = "status", field = "Status" },
+		{ key = "app_name", field = "App name" },
+		{ key = "due", field = "Due", date_format = "short_date" },
+		{ key = "assignee", field = "Assignee" },
+		{ key = "reviewer", field = "Reviewer" },
+	}
+	local rec = helpers.record({
+		Title = "T",
+		Description = "text",
+		Status = "Todo",
+		["App name"] = "Web",
+		Due = "2026-03-04T12:00:00.000Z",
+		Assignee = "Ann",
+		Reviewer = "Bob",
+	})
+
+	before_each(function()
+		helpers.setup({ buffer = { fields = FIELDS } })
+	end)
+
+	---@return table<integer, integer> rows with a rule -> how many
+	local function rules_by_row(marks)
+		local rows = {}
+		for _, mark in ipairs(marks) do
+			if mark.opts.virt_lines then
+				rows[mark.line] = (rows[mark.line] or 0) + 1
+			end
+		end
+		return rows
+	end
+
+	it("draws one rule per section boundary, never two on one row", function()
+		local layout = render.layout(rec)
+		local rows = rules_by_row(layout.extmarks)
+		local count = 0
+		for _, n in pairs(rows) do
+			assert.equals(1, n)
+			count = count + 1
+		end
+		assert.equals(#layout.sections - 1, count)
+	end)
+
+	it("anchors the rule of a pill section on its pill row", function()
+		local layout = render.layout(rec)
+		local status_row = layout.sections[3].row
+		assert.equals(1, rules_by_row(layout.extmarks)[status_row + 1])
+	end)
+
+	it("keeps one rule per row in the buffer after a re-render", function()
+		local buf = vim.api.nvim_create_buf(false, true)
+		local ns = vim.api.nvim_create_namespace("airtable_test_rules")
+		local function draw()
+			local layout = render.layout(rec)
+			vim.api.nvim_buf_set_lines(buf, 0, -1, false, layout.lines)
+			vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+			render.apply_extmarks(buf, ns, layout.extmarks)
+			return #layout.sections - 1
+		end
+		local function virt_line_rows()
+			local rows = {}
+			for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })) do
+				if mark[4].virt_lines then
+					rows[mark[2]] = (rows[mark[2]] or 0) + 1
+				end
+			end
+			return rows
+		end
+		for _ = 1, 2 do
+			local expected = draw()
+			local total = 0
+			for _, n in pairs(virt_line_rows()) do
+				assert.equals(1, n)
+				total = total + 1
+			end
+			assert.equals(expected, total)
+		end
+		vim.api.nvim_buf_delete(buf, { force = true })
+	end)
+end)

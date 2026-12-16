@@ -1,4 +1,5 @@
 local helpers = require("tests.helpers")
+local panes = require("tests.panes")
 local actions = require("airtable.actions")
 local airtable = require("airtable")
 local api = require("airtable.api")
@@ -20,10 +21,46 @@ describe("record buffers", function()
 		return view.session(vim.api.nvim_get_current_buf())
 	end
 
+	---Goes to the pane showing `text`, on its line.
 	local function cursor_on(text)
-		local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
-		vim.api.nvim_win_set_cursor(0, { helpers.find_row(lines, text) + 1, 0 })
-		vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 0 })
+		local session = view.session(vim.api.nvim_get_current_buf())
+		for _, pane in ipairs(session.panes) do
+			local row = helpers.find_row(vim.api.nvim_buf_get_lines(pane.buf, 0, -1, false), text)
+			if row then
+				panes.enter(session, pane.id)
+				vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+				vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 0 })
+				return
+			end
+		end
+		error("no pane shows " .. text)
+	end
+
+	local function normal_wins()
+		return vim.tbl_filter(function(win)
+			return vim.api.nvim_win_get_config(win).relative == ""
+		end, vim.api.nvim_tabpage_list_wins(0))
+	end
+
+	---@return integer? the normal window showing the record
+	local function host_of(session)
+		for _, win in ipairs(normal_wins()) do
+			if vim.api.nvim_win_get_buf(win) == session.buf then
+				return win
+			end
+		end
+	end
+
+	---@return AirtableView the view of the current window's record
+	local function current_view()
+		local session = view.session(vim.api.nvim_get_current_buf())
+		for _, v in ipairs(view._views(session.buf)) do
+			for _, win in pairs(v.wins) do
+				if win == vim.api.nvim_get_current_win() then
+					return v
+				end
+			end
+		end
 	end
 
 	local function feed(keys)
@@ -45,6 +82,7 @@ describe("record buffers", function()
 		restores = {
 			restore_notify,
 			restore_clipboard,
+			panes.stub_comments(api),
 			helpers.stub(api, {
 				get_fields = function(cb)
 					cb(helpers.SCHEMA, nil)
@@ -111,35 +149,86 @@ describe("record buffers", function()
 		it("opens a record in a vertical split to the right", function()
 			local first = vim.api.nvim_get_current_win()
 			airtable.open_record(ID, { split = true })
-			local win = vim.api.nvim_get_current_win()
+			local session = view.session(vim.api.nvim_get_current_buf())
+			local win = host_of(session)
 			assert.are_not.equal(first, win)
 			local col = function(w)
 				return vim.api.nvim_win_get_position(w)[2]
 			end
 			assert.is_true(col(win) > col(first))
-			assert.equals(2, #vim.api.nvim_tabpage_list_wins(0))
+			assert.equals(2, #normal_wins())
+			assert.equals(win, current_view().host_win)
 		end)
 	end)
 
 	describe("opening", function()
 		it("focuses the window already showing the record instead of replacing the current one", function()
-			open(ID)
-			local record_win = vim.api.nvim_get_current_win()
+			local session = open(ID)
+			local record_win = host_of(session)
 			vim.cmd("rightbelow vsplit")
 			vim.cmd("enew")
 			local scratch_win = vim.api.nvim_get_current_win()
 			local scratch_buf = vim.api.nvim_get_current_buf()
 			open(ID)
-			assert.equals(record_win, vim.api.nvim_get_current_win())
+			assert.equals(record_win, current_view().host_win)
 			assert.equals(scratch_buf, vim.api.nvim_win_get_buf(scratch_win))
 		end)
 
 		it("replaces the current window when no window shows the record", function()
-			open(ID)
-			local win = vim.api.nvim_get_current_win()
-			open(OTHER_ID)
-			assert.equals(win, vim.api.nvim_get_current_win())
-			assert.equals(OTHER_ID, view.session(vim.api.nvim_get_current_buf()).record_id)
+			local session = open(ID)
+			local win = host_of(session)
+			local other = open(OTHER_ID)
+			assert.equals(win, current_view().host_win)
+			assert.equals(OTHER_ID, other.record_id)
+			assert.equals(other.buf, vim.api.nvim_win_get_buf(win))
+			assert.same({}, view._views(session.buf))
+		end)
+
+		it("splits the record like any buffer: a split shows it with its own panes", function()
+			local session = open(ID)
+			vim.cmd("vsplit")
+			view._sync()
+			assert.equals(2, #normal_wins())
+			for _, win in ipairs(normal_wins()) do
+				assert.equals(session.buf, vim.api.nvim_win_get_buf(win))
+			end
+			assert.equals(2, #view._views(session.buf))
+		end)
+
+		it("opens in the host window what `:e` opened in a pane, like in one buffer", function()
+			local session = open(ID)
+			local host = host_of(session)
+			local float = vim.api.nvim_get_current_win()
+			local other = vim.api.nvim_create_buf(true, false)
+			vim.api.nvim_win_set_buf(float, other)
+			view._sync()
+			assert.equals(other, vim.api.nvim_win_get_buf(host))
+			assert.equals(host, vim.api.nvim_get_current_win())
+			assert.is_false(vim.api.nvim_win_is_valid(float))
+			assert.same({}, view._views(session.buf))
+			assert.is_true(vim.api.nvim_buf_is_loaded(session.buf))
+			vim.api.nvim_buf_delete(other, { force = true })
+		end)
+
+		it("moves between panes with <C-j>/<C-k>, the header first", function()
+			local session = open(ID)
+			assert.equals("editable", view.pane_of(vim.api.nvim_get_current_buf()).id)
+			feed("<C-j>")
+			assert.equals("editable_text", view.pane_of(vim.api.nvim_get_current_buf()).id)
+			feed("<C-k><C-k>")
+			assert.equals("header", view.pane_of(vim.api.nvim_get_current_buf()).id)
+			feed("<C-k>")
+			assert.equals("header", view.pane_of(vim.api.nvim_get_current_buf()).id)
+			assert.is_not_nil(session)
+		end)
+
+		it("sends the cursor from the host window to its last pane", function()
+			local session = open(ID)
+			panes.enter(session, "editable_text")
+			local host = host_of(session)
+			vim.cmd("noautocmd call win_gotoid(" .. host .. ")")
+			vim.api.nvim_exec_autocmds("WinEnter", {})
+			assert.equals("editable_text", view.pane_of(vim.api.nvim_get_current_buf()).id)
 		end)
 
 		it("has no `e` mapping any more: select editing is a menu action", function()
@@ -199,8 +288,10 @@ describe("record buffers", function()
 	describe("`q`", function()
 		it("saves pending edits, then closes the record and its window", function()
 			local session = open()
-			local record_win = vim.api.nvim_get_current_win()
+			local record_win = host_of(session)
+			vim.cmd("noautocmd call win_gotoid(" .. record_win .. ")")
 			vim.cmd("rightbelow vsplit")
+			vim.cmd("enew")
 			vim.api.nvim_set_current_win(record_win)
 			cursor_on("Line 1")
 			feed("A!<Esc>")
@@ -212,13 +303,17 @@ describe("record buffers", function()
 			assert.equals(1, #vim.api.nvim_tabpage_list_wins(0))
 		end)
 
-		it("keeps the window when it is the last one", function()
+		it("keeps the window when it is the last one, and closes the panes", function()
 			local session = open()
-			local win = vim.api.nvim_get_current_win()
-			cursor_on("## Description")
+			local win = host_of(session)
+			local pane = vim.api.nvim_get_current_buf()
+			cursor_on("## Pr_link")
 			feed("q")
 			assert.is_false(vim.api.nvim_buf_is_loaded(session.buf))
+			assert.is_false(vim.api.nvim_buf_is_valid(pane))
 			assert.is_true(vim.api.nvim_win_is_valid(win))
+			assert.equals(win, vim.api.nvim_get_current_win())
+			assert.equals(1, #vim.api.nvim_tabpage_list_wins(0))
 		end)
 
 		it("stays open when the save fails", function()
@@ -240,40 +335,43 @@ describe("record buffers", function()
 	end)
 
 	describe("folding with za", function()
-		local function section_row(text)
-			return helpers.find_row(vim.api.nvim_buf_get_lines(0, 0, -1, false), text) + 1
+		---@return table float config of the pane
+		local function float_of(session, id)
+			local v = view._views(session.buf)[1]
+			return vim.api.nvim_win_get_config(v.wins[id])
+		end
+		local function title(cfg)
+			return cfg.title[1][1]
 		end
 
-		it("folds the section under the cursor into one line with a summary", function()
+		it("folds the pane under the cursor to one row, with what it hides", function()
 			local session = open()
 			cursor_on("Line 1")
 			feed("za")
-			local first = section_row("## Description")
-			assert.equals(first, vim.fn.foldclosed(first))
-			assert.is_true(vim.fn.foldclosedend(first) > first)
-			assert.equals(-1, vim.fn.foldclosed(section_row("# Fix login")))
-			vim.api.nvim_win_set_cursor(0, { first, 0 })
-			local text = vim.fn.foldtextresult(first)
-			assert.matches("Description", text)
-			assert.matches("Line 1", text)
-			assert.matches("lines", text)
-			assert.is_true(session.folded.description)
+			local cfg = float_of(session, "editable_text")
+			assert.equals(1, cfg.height)
+			assert.matches("▸ Description", title(cfg))
+			assert.matches("%+1 lines", cfg.footer[1][1])
+			assert.is_true(session.folded.editable_text)
+			assert.is_nil(title(float_of(session, "editable")):find("▸", 1, true))
 		end)
 
 		it("unfolds on a second za", function()
-			open()
+			local session = open()
 			cursor_on("Line 1")
 			feed("za")
 			feed("za")
-			assert.equals(-1, vim.fn.foldclosed(section_row("## Description")))
+			assert.equals(2, float_of(session, "editable_text").height)
+			assert.is_nil(session.folded.editable_text)
 		end)
 
 		it("leaves the text alone and editing still works around the fold", function()
 			local session = open()
-			local before = vim.api.nvim_buf_get_lines(0, 0, -1, false)
 			cursor_on("Line 1")
+			local buf = vim.api.nvim_get_current_buf()
+			local before = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 			feed("za")
-			assert.same(before, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+			assert.same(before, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
 			cursor_on("# Fix login")
 			vim.api.nvim_win_set_cursor(0, { 1, 2 })
 			vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 0 })
@@ -284,36 +382,37 @@ describe("record buffers", function()
 			end))
 			assert.same({ Title = "Fix login!" }, calls[1])
 			assert.is_not_nil(regions.range)
-			assert.is_true(vim.fn.foldclosed(section_row("## Description")) > 0)
-			feed("za")
+			assert.equals(1, float_of(session, "editable_text").height)
 			cursor_on("Line 1")
+			feed("za")
 			feed("A?<Esc>")
-			assert.equals("Line 1?", vim.api.nvim_buf_get_lines(0, 0, -1, false)[section_row("Line 1")])
+			assert.equals("Line 1?", vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1])
 			assert.is_true(vim.api.nvim_buf_is_valid(session.buf))
 		end)
 
-		it("keeps a section folded across a refresh", function()
+		it("keeps a pane folded across a refresh", function()
 			local session = open()
 			cursor_on("Line 1")
 			feed("za")
 			view.refresh(session)
-			assert.is_true(helpers.wait_for(function()
-				return vim.fn.foldclosed(section_row("## Description")) > 0
-			end))
+			vim.wait(30)
+			assert.equals(1, float_of(session, "editable_text").height)
 		end)
 
-		it("folds nothing else when no section is folded", function()
-			open()
-			assert.equals(-1, vim.fn.foldclosed(section_row("## Description")))
-			assert.equals("0", view.foldexpr(3))
+		it("folds nothing when no pane is folded", function()
+			local session = open()
+			for _, id in ipairs({ "editable", "editable_text", "read_only_text" }) do
+				assert.is_nil(title(float_of(session, id)):find("▸", 1, true), id)
+			end
 		end)
 	end)
 
 	describe("help with ?", function()
 		it("lists the keys and the menu actions in a centered float, q closing it", function()
-			local session = open()
-			local win = vim.api.nvim_get_current_win()
+			open()
 			cursor_on("Line 1")
+			local win = vim.api.nvim_get_current_win()
+			local pane_buf = vim.api.nvim_get_current_buf()
 			feed("?")
 			local float = vim.api.nvim_get_current_win()
 			assert.are_not.equal(win, float)
@@ -326,7 +425,7 @@ describe("record buffers", function()
 			feed("q")
 			assert.is_false(vim.api.nvim_win_is_valid(float))
 			assert.equals(win, vim.api.nvim_get_current_win())
-			assert.equals(session.buf, vim.api.nvim_get_current_buf())
+			assert.equals(pane_buf, vim.api.nvim_get_current_buf())
 		end)
 
 		it("closes on <Esc> too and puts the cursor back", function()
@@ -349,7 +448,7 @@ describe("record buffers", function()
 			assert.is_not_nil(vim.fn.maparg("<leader>zs", "n", false, true).callback)
 			assert.is_not_nil(vim.fn.maparg("<leader>ze", "n", false, true).callback)
 			vim.fn.maparg("<leader>zs", "n", false, true).callback()
-			assert.equals(2, #vim.api.nvim_tabpage_list_wins(0))
+			assert.equals(2, #normal_wins())
 		end)
 
 		it("offers every action as a <Plug> mapping", function()
@@ -424,7 +523,16 @@ describe("record buffers", function()
 		end)
 
 		local function marks(session)
-			return vim.api.nvim_buf_get_extmarks(session.buf, view.PR_NS, 0, -1, { details = true })
+			local found = {}
+			for _, pane in ipairs(session.panes) do
+				if vim.api.nvim_buf_is_valid(pane.buf) then
+					for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(pane.buf, view.PR_NS, 0, -1, { details = true })) do
+						mark.buf = pane.buf
+						table.insert(found, mark)
+					end
+				end
+			end
+			return found
 		end
 
 		it("fetches in the background and shows state, CI and review next to the link", function()
@@ -435,8 +543,8 @@ describe("record buffers", function()
 			assert.is_true(helpers.wait_for(function()
 				return #marks(session) == 1
 			end))
-			local row = marks(session)[1][2]
-			assert.matches("pull/7", vim.api.nvim_buf_get_lines(session.buf, row, row + 1, false)[1])
+			local mark = marks(session)[1]
+			assert.matches("pull/7", vim.api.nvim_buf_get_lines(mark.buf, mark[2], mark[2] + 1, false)[1])
 			assert.equals("  open · CI ✓ · approved", marks(session)[1][4].virt_text[1][1])
 			assert.equals("Comment", marks(session)[1][4].virt_text[1][2])
 		end)

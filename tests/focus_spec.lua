@@ -1,6 +1,7 @@
 --- Every menu and float gives the focus back exactly: window, cursor and mode. Insert
 --- mode is faked (see helpers.fake_mode): a headless script never enters it.
 local helpers = require("tests.helpers")
+local panes = require("tests.panes")
 local actions = require("airtable.actions")
 local api = require("airtable.api")
 local compose = require("airtable.compose")
@@ -31,7 +32,9 @@ describe("focus restore", function()
 		end, 2000)
 	end
 
+	---In the Description pane.
 	local function put_cursor(row, col)
+		panes.enter(session, "editable_text")
 		vim.api.nvim_win_set_cursor(0, { row, col })
 		vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 0 })
 	end
@@ -113,17 +116,17 @@ describe("focus restore", function()
 
 	describe("focus.capture / restore", function()
 		it("goes back to the window, the cursor and Normal mode", function()
-			put_cursor(8, 2)
+			put_cursor(1, 2)
 			local state = focus.capture()
 			vim.cmd("vsplit")
 			vim.cmd("enew")
 			focus.restore(state)
-			assert.same({ win = state.win, buf = session.buf, cursor = { 8, 2 } }, where())
+			assert.same({ win = state.win, buf = view.pane(session, "editable_text").buf, cursor = { 1, 2 } }, where())
 		end)
 
 		it("starts Insert mode where it was, or at the end of the line", function()
 			fake = helpers.fake_mode("i")
-			put_cursor(8, 2)
+			put_cursor(1, 2)
 			local state = focus.capture()
 			assert.equals("i", state.mode)
 			fake.set("n")
@@ -132,9 +135,9 @@ describe("focus restore", function()
 
 			fake.calls = {}
 			fake.set("i")
-			local line = vim.api.nvim_buf_get_lines(0, 7, 8, false)[1]
+			local line = vim.api.nvim_buf_get_lines(0, 0, 1, false)[1]
 			state = focus.capture()
-			state.cursor = { 8, #line }
+			state.cursor = { 1, #line }
 			fake.set("n")
 			focus.restore(state)
 			assert.same({ "startinsert!" }, fake.calls)
@@ -164,7 +167,7 @@ describe("focus restore", function()
 			local before
 
 			before_each(function()
-				put_cursor(8, 2)
+				put_cursor(1, 2)
 				before = where()
 				if mode == "i" then
 					--- A picker of an earlier test can leave the real Insert mode started.
@@ -199,10 +202,11 @@ describe("focus restore", function()
 				for _, id in ipairs({ "copy_url", "browser", "copy_field" }) do
 					vim.cmd("vsplit")
 					vim.cmd("enew")
+					local split = vim.api.nvim_get_current_win()
 					items[id].action()
 					assert.equals(before.win, vim.api.nvim_get_current_win(), id)
 					assert.same(before.cursor, vim.api.nvim_win_get_cursor(0), id)
-					vim.cmd("only")
+					vim.api.nvim_win_close(split, true)
 					vim.api.nvim_set_current_win(before.win)
 				end
 			end)

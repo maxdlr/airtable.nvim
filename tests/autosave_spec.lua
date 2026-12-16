@@ -203,6 +203,24 @@ describe("autosave", function()
 		assert.are.equal(1, #calls)
 	end)
 
+	it("mirrors 'modified' on the panes' buffers and draws the state on the status buffer", function()
+		local pane = vim.api.nvim_create_buf(false, true)
+		vim.bo[pane].buftype = "acwrite"
+		local status = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_buf_set_lines(status, 0, -1, false, { "# Fix login" })
+		session.edit_bufs = { [pane] = true }
+		session.status_buf = status
+		type_into(session, "Title", "Edited")
+		assert.is_true(vim.bo[pane].modified)
+		local marks = vim.api.nvim_buf_get_extmarks(status, autosave.STATUS_NS, 0, -1, { details = true })
+		assert.equals("  ● unsaved", marks[1][4].virt_text[1][1])
+		autosave.flush(session)
+		respond(calls[1])
+		assert.is_false(vim.bo[pane].modified)
+		vim.api.nvim_buf_delete(pane, { force = true })
+		vim.api.nvim_buf_delete(status, { force = true })
+	end)
+
 	-- Real insert mode blocks the headless runner: the mode is stubbed instead.
 	it("waits for insert mode to end before saving", function()
 		vim.api.nvim_set_current_buf(session.buf)

@@ -104,7 +104,8 @@ describe("record picker", function()
 			assert.is_nil(title(p):find("·", 1, true))
 			for _, win in ipairs(vim.api.nvim_list_wins()) do
 				local cfg = vim.api.nvim_win_get_config(win)
-				if cfg.relative ~= "" and cfg.focusable == false then
+				local ft = vim.bo[vim.api.nvim_win_get_buf(win)].filetype
+				if cfg.relative ~= "" and cfg.focusable == false and not ft:find("^snacks") then
 					error("a loading modal is shown")
 				end
 			end
@@ -118,24 +119,97 @@ describe("record picker", function()
 			assert.equals(settled, title(p))
 		end)
 
-		it("shows the plain name when the fetch fails", function()
+		it("closes the picker and notifies when the fetch fails", function()
+			local notified, restore = helpers.capture_notifications()
 			local p = picker_mod.pick(config.get_picker(), function(callback)
 				callback(nil, { category = "API Error (500)", message = "boom" })
 			end)
 			assert.is_true(helpers.wait_for(function()
-				return title(p) == "Mine"
+				return p.closed
 			end))
+			restore()
+			assert.equals("boom", notified[#notified].message)
+			assert.equals(vim.log.levels.ERROR, notified[#notified].level)
+		end)
+
+		it("shows the window at once, with the spinner, before any record arrives", function()
+			fetch_done = nil
+			local p = open_picker({ manual = true })
+			assert.is_true(helpers.wait_for(function()
+				return p.shown and not p.closed
+			end))
+			assert.equals(0, p.list:count())
+			assert.is_true(helpers.wait_for(function()
+				return title(p):find("Mine ", 1, true) == 1 and title(p) ~= "Mine"
+			end))
+			assert.is_true(helpers.wait_for(function()
+				return fetch_done ~= nil
+			end))
+			fetch_done()
+			assert.is_true(ready(p))
+		end)
+
+		it("shows 'no records' in the title and still notifies when the fetch is empty", function()
+			local notified, restore = helpers.capture_notifications()
+			records = {}
+			fetch_done = nil
+			local p = open_picker({ manual = true })
+			assert.is_true(helpers.wait_for(function()
+				return fetch_done ~= nil
+			end))
+			fetch_done()
+			assert.is_true(helpers.wait_for(function()
+				return title(p) == "Mine · no records" and p.shown
+			end))
+			restore()
+			assert.is_falsy(p.closed)
+			assert.equals("Airtable · No Records", notified[#notified].title)
+		end)
+
+		it("shows the window at once when opened from the launcher menu", function()
+			local fetch
+			local restores_fetch = helpers.stub(api, {
+				list_records = function(_, _, callback)
+					fetch = callback
+				end,
+			})
+			local restore_menu = helpers.stub(require("honcho"), {
+				menu = function(_, items)
+					items[1].action()
+				end,
+			})
+			airtable.menu()
+			restore_menu()
+			local p
+			assert.is_true(helpers.wait_for(function()
+				p = active_picker()
+				return p ~= nil
+			end))
+			assert.is_true(helpers.wait_for(function()
+				return p.shown and not p.closed and fetch ~= nil
+			end))
+			assert.equals(0, p.list:count())
+			assert.is_true(helpers.wait_for(function()
+				return title(p):find("Mine ", 1, true) == 1 and title(p) ~= "Mine"
+			end))
+			fetch(vim.deepcopy(records), nil)
+			restores_fetch()
+			assert.is_true(ready(p))
 		end)
 
 		it("stops the spinner when the picker is gone before the fetch ends", function()
+			fetch_done = nil
 			local p = open_picker({ manual = true })
-			vim.wait(100)
-			p.closed = true
+			assert.is_true(helpers.wait_for(function()
+				return fetch_done ~= nil and p.shown
+			end))
+			p:close()
 			vim.wait(250)
 			local settled = title(p)
 			vim.wait(250)
 			assert.equals("Mine", settled)
-			p.closed = false
+			fetch_done()
+			vim.wait(50)
 		end)
 	end)
 

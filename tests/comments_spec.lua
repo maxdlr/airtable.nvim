@@ -63,6 +63,21 @@ describe("comments", function()
 		end
 	end)
 
+	it("shows a loading toast at once, before the comments arrive", function()
+		local pending
+		local restore = helpers.stub(api, {
+			list_record_comments = function(_, cb)
+				pending = cb
+			end,
+		})
+		comments.open("recX")
+		local last = notified[#notified]
+		restore()
+		assert.is_not_nil(pending)
+		assert.equals("Airtable · Loading", last.title)
+		assert.equals("loading comments…", last.message)
+	end)
+
 	it("lists newest first, the ones mentioning the viewer (by id or email) before", function()
 		local order = vim.tbl_map(function(entry)
 			return entry.comment.id

@@ -43,17 +43,20 @@ local STATUS_CHUNKS = {
 ---@field has_saved boolean
 ---@field closed boolean
 ---@field on_saved fun(record: AirtableRecord)?
+---@field status_buf integer? where the save state is drawn (row 0), default `buf`
+---@field edit_bufs table<integer, true>? the panes' buffers: 'modified' follows `buf`'s
 
 ---@param session AirtableSession
 local function set_status(session, status)
 	session.status = status
-	if session.closed or not vim.api.nvim_buf_is_valid(session.buf) then
+	local buf = session.status_buf or session.buf
+	if session.closed or not vim.api.nvim_buf_is_valid(buf) then
 		return
 	end
-	vim.api.nvim_buf_clear_namespace(session.buf, M.STATUS_NS, 0, -1)
+	vim.api.nvim_buf_clear_namespace(buf, M.STATUS_NS, 0, -1)
 	local chunk = status and STATUS_CHUNKS[status]
 	if chunk then
-		pcall(vim.api.nvim_buf_set_extmark, session.buf, M.STATUS_NS, 0, 0, {
+		pcall(vim.api.nvim_buf_set_extmark, buf, M.STATUS_NS, 0, 0, {
 			virt_text = { { "  " .. chunk[1], chunk[2] } },
 			virt_text_pos = "eol",
 			priority = 1,
@@ -83,7 +86,7 @@ end
 
 ---@param region AirtableRegion
 local function current_text(session, region)
-	local text = regions.text(session.buf, region)
+	local text = regions.text(region.buf or session.buf, region)
 	if region.single_line then
 		text = text:gsub("\n", " ")
 	end
@@ -145,7 +148,13 @@ function M.refresh_status(session)
 	if session.closed or not vim.api.nvim_buf_is_valid(session.buf) then
 		return
 	end
-	vim.bo[session.buf].modified = unsaved(session)
+	local modified = unsaved(session)
+	vim.bo[session.buf].modified = modified
+	for buf in pairs(session.edit_bufs or {}) do
+		if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modified ~= modified then
+			vim.bo[buf].modified = modified
+		end
+	end
 	if session.saving then
 		set_status(session, "saving")
 	elseif dirty and session.last_error then
@@ -290,7 +299,9 @@ end
 ---@param session AirtableSession
 ---@return boolean
 local function typing(session)
-	return vim.api.nvim_get_current_buf() == session.buf and vim.api.nvim_get_mode().mode:match("^[iR]") ~= nil
+	local buf = vim.api.nvim_get_current_buf()
+	local mine = buf == session.buf or (session.edit_bufs or {})[buf] ~= nil
+	return mine and vim.api.nvim_get_mode().mode:match("^[iR]") ~= nil
 end
 
 ---Called on every user edit and on InsertLeave.

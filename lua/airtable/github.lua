@@ -23,6 +23,21 @@ function M.parse(url)
 	end
 end
 
+---The PR under the cursor: a PR URL, or an `owner/repo#123` reference when prs.nvim reads them.
+---@param url string? the URL under the cursor, for a prs.nvim without `ref_under_cursor`
+---@return string? repo owner/name
+---@return integer? number
+function M.ref_at_cursor(url)
+	local h = hover()
+	if h and type(h.ref_under_cursor) == "function" then
+		local repo, number = h.ref_under_cursor()
+		if repo then
+			return repo, number
+		end
+	end
+	return M.parse(url)
+end
+
 ---@return boolean false when the cursor isn't on a PR link
 function M.hover_at_cursor()
 	local h = hover()

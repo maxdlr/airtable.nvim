@@ -86,12 +86,13 @@ end
 
 ---Maps the `keys` option in a record buffer.
 ---@param session AirtableSession
-function M.apply(session)
+---@param buf integer? a pane's buffer, default the record buffer
+function M.apply(session, buf)
 	for id, lhs in pairs(config.options.keys) do
 		if M.is_buffer_id(id) and type(lhs) == "string" and lhs ~= "" then
 			vim.keymap.set("n", lhs, function()
 				M.run_in_buffer(id)
-			end, { buffer = session.buf, desc = "Airtable: " .. id, nowait = true })
+			end, { buffer = buf or session.buf, desc = "Airtable: " .. id, nowait = true })
 		end
 	end
 end
@@ -103,7 +104,8 @@ function M.buffer_help(session)
 		{ "<CR>", "actions menu" },
 		{ "?", "this help" },
 		{ "q", "save and close the record" },
-		{ "za", "fold or unfold the section" },
+		{ "za", "fold or unfold the pane" },
+		{ "<C-h/j/k/l>", "go to the pane on the left, below, above, on the right" },
 		{ "go", "open the URL under the cursor" },
 		{ ":w", "save pending text edits now" },
 	}

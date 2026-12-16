@@ -91,6 +91,7 @@ end
 ---@param record_id string
 ---@param origin AirtableFocus? where the cursor goes back to on close
 function M.open(record_id, origin)
+	notify.loading("loading comments…")
 	api.list_record_comments(record_id, function(comments, err)
 		if err then
 			notify.error(err)

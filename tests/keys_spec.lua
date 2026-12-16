@@ -1,6 +1,7 @@
--- Drives the record buffer with real keystrokes (feedkeys), to cover the insert-mode
+-- Drives the record panes with real keystrokes (feedkeys), to cover the insert-mode
 -- gating and guard mappings the API-level tests can't reach.
 local helpers = require("tests.helpers")
+local panes = require("tests.panes")
 local api = require("airtable.api")
 local view = require("airtable.view")
 local regions = require("airtable.regions")
@@ -13,7 +14,7 @@ local function keys(str)
 end
 
 describe("record buffer keystrokes", function()
-	local session, calls, restore_api, notified, restore_notify, server_fields
+	local session, calls, restore_api, restore_comments, notified, restore_notify, server_fields
 
 	local function warnings()
 		return vim.tbl_filter(function(n)
@@ -21,18 +22,25 @@ describe("record buffer keystrokes", function()
 		end, notified)
 	end
 	local function lines()
-		return vim.api.nvim_buf_get_lines(session.buf, 0, -1, false)
+		return vim.api.nvim_buf_get_lines(0, 0, -1, false)
 	end
 	local function text(field)
 		for _, r in ipairs(session.regions) do
 			if r.field == field then
-				return regions.text(session.buf, r)
+				return regions.text(r.buf, r)
 			end
 		end
 	end
 	local function cursor(row, col)
 		vim.api.nvim_win_set_cursor(0, { row + 1, col })
 		vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 0 })
+	end
+	local function open()
+		view.open("recTEST1")
+		helpers.wait_for(function()
+			return view.session(vim.api.nvim_get_current_buf()) ~= nil
+		end)
+		session = view.session(vim.api.nvim_get_current_buf())
 	end
 
 	before_each(function()
@@ -41,6 +49,7 @@ describe("record buffer keystrokes", function()
 		calls = {}
 		server_fields = { Title = "Fix login", Description = "Line 1\nLine 2", Estimate = 3 }
 		local server = helpers.record(server_fields)
+		restore_comments = panes.stub_comments(api)
 		restore_api = helpers.stub(api, {
 			get_fields = function(cb)
 				cb(helpers.SCHEMA, nil)
@@ -60,11 +69,8 @@ describe("record buffer keystrokes", function()
 				return vim.deepcopy(server), nil
 			end,
 		})
-		view.open("recTEST1")
-		helpers.wait_for(function()
-			return view.session(vim.api.nvim_get_current_buf()) ~= nil
-		end)
-		session = view.session(vim.api.nvim_get_current_buf())
+		vim.cmd("silent! only")
+		open()
 	end)
 
 	after_each(function()
@@ -73,11 +79,13 @@ describe("record buffer keystrokes", function()
 			vim.api.nvim_buf_delete(session.buf, { force = true })
 		end
 		restore_api()
+		restore_comments()
 		restore_notify()
 	end)
 
 	it("types into a field in insert mode and autosaves it", function()
-		cursor(7, 0)
+		panes.enter(session, "Description")
+		cursor(0, 0)
 		keys("A more<Esc>")
 		assert.are.equal("Line 1 more\nLine 2", text("Description"))
 		assert.is_true(helpers.wait_for(function()
@@ -87,46 +95,51 @@ describe("record buffer keystrokes", function()
 	end)
 
 	it("adds lines to a multi-line field with o and <CR>", function()
-		cursor(8, 0)
+		panes.enter(session, "Description")
+		cursor(1, 0)
 		keys("oLine 3<CR>Line 4<Esc>")
 		assert.are.equal("Line 1\nLine 2\nLine 3\nLine 4", text("Description"))
-		assert.are.equal("", lines()[12])
-		assert.are.equal("## Pr_link", lines()[13])
+		assert.same({ "Line 1", "Line 2", "Line 3", "Line 4" }, lines())
 	end)
 
 	it("refuses typing on read-only lines", function()
-		cursor(5, 0) -- "## Description"
+		panes.enter(session, "editable")
+		cursor(2, 0) -- "## Pr_link"
 		pcall(keys, "ixyz<Esc>")
-		assert.are.equal("## Description", lines()[6])
+		assert.are.equal("## Pr_link", lines()[3])
 	end)
 
 	it("blocks <BS> at a field's start instead of joining it with the line above", function()
-		cursor(7, 0)
+		panes.enter(session, "editable")
+		assert.are.equal("3", lines()[9])
+		cursor(8, 0)
 		keys("i<BS><BS><Esc>")
-		assert.are.equal("", lines()[7])
-		assert.are.equal("Line 1", lines()[8])
+		assert.are.equal("", lines()[8])
+		assert.are.equal("3", lines()[9])
 	end)
 
 	it("keeps single-line fields single-line (o, <CR>)", function()
+		panes.enter(session, "header")
 		cursor(0, 5)
 		keys("o")
 		keys("A<CR>!<Esc>")
-		assert.are.equal("# Fix login!", lines()[1])
-		assert.are.equal("", lines()[2])
+		assert.same({ "# Fix login!" }, lines())
 	end)
 
 	it("supports change operators inside a field", function()
+		panes.enter(session, "header")
 		cursor(0, 2)
 		keys("ciwRepair<Esc>")
 		assert.are.equal("Repair login", text("Title"))
 	end)
 
 	it("undo of an edit is itself saved", function()
+		local header = panes.enter(session, "header")
 		cursor(0, 2)
 		keys("ciwRepair<Esc>")
 		vim.cmd("write")
 		keys("u")
-		vim.api.nvim_exec_autocmds("TextChanged", { buffer = session.buf })
+		vim.api.nvim_exec_autocmds("TextChanged", { buffer = header })
 		assert.are.equal("Fix login", text("Title"))
 		vim.cmd("write")
 		helpers.wait_for(function()
@@ -139,15 +152,12 @@ describe("record buffer keystrokes", function()
 		before_each(function()
 			vim.api.nvim_buf_delete(session.buf, { force = true })
 			server_fields.Description = "Line 1\n"
-			view.open("recTEST1")
-			helpers.wait_for(function()
-				return view.session(vim.api.nvim_get_current_buf()) ~= nil
-			end)
-			session = view.session(vim.api.nvim_get_current_buf())
+			open()
+			panes.enter(session, "Description")
 		end)
 
 		it("edits it without a read-only violation and keeps the trailing break", function()
-			cursor(7, 0)
+			cursor(0, 0)
 			keys("A more<Esc>")
 			vim.wait(30)
 			assert.are.same({}, warnings())
@@ -155,12 +165,12 @@ describe("record buffer keystrokes", function()
 		end)
 
 		it("still deletes its empty last line cleanly with dd", function()
-			cursor(8, 0)
+			cursor(1, 0)
 			keys("dd")
 			vim.wait(30)
 			assert.are.same({}, warnings())
 			assert.are.equal("Line 1", text("Description"))
-			assert.are.equal("## Pr_link", lines()[10])
+			assert.same({ "Line 1" }, lines())
 		end)
 	end)
 
@@ -171,39 +181,45 @@ describe("record buffer keystrokes", function()
 				opened = url
 			end,
 		})
-		cursor(12, 0)
+		panes.enter(session, "editable")
+		cursor(4, 0) -- the empty PR link value
 		keys("ihttps://x.y/1<Esc>")
-		cursor(12, 4)
+		cursor(4, 4)
 		keys("go")
 		restore()
 		assert.are.equal("https://x.y/1", opened)
 	end)
 
 	it("keeps 'e' as the end-of-word motion outside select fields", function()
-		cursor(7, 0)
+		panes.enter(session, "Description")
+		cursor(0, 0)
 		keys("e")
-		assert.are.same({ 8, 3 }, vim.api.nvim_win_get_cursor(0))
+		assert.are.same({ 1, 3 }, vim.api.nvim_win_get_cursor(0))
 	end)
 
 	it("pastes lines below a field's last line into the field (yyp)", function()
-		cursor(8, 0)
+		panes.enter(session, "Description")
+		cursor(1, 0)
 		keys("yyp")
 		assert.are.equal("Line 1\nLine 2\nLine 2", text("Description"))
-		assert.are.equal("## Pr_link", lines()[12])
+		assert.same({ "Line 1", "Line 2", "Line 2" }, lines())
 	end)
 
 	it("opens a line above a field's first line into the field (O)", function()
-		cursor(7, 0)
+		panes.enter(session, "Description")
+		cursor(0, 0)
 		keys("OLine 0<Esc>")
 		assert.are.equal("Line 0\nLine 1\nLine 2", text("Description"))
-		assert.are.equal("", lines()[7])
+		assert.are.equal("Line 0", lines()[1])
 	end)
 
 	it("puts the cursor at a field's end and makes it editable from focus_field", function()
 		view.focus_field(session, "Estimate")
 		vim.wait(20)
 		vim.cmd("stopinsert")
-		assert.are.same({ 17, 1 }, vim.api.nvim_win_get_cursor(0))
-		assert.is_true(vim.bo[session.buf].modifiable)
+		local pane = view.pane(session, "editable")
+		assert.equals(pane.buf, vim.api.nvim_get_current_buf())
+		assert.are.same({ 9, 1 }, vim.api.nvim_win_get_cursor(0))
+		assert.is_true(vim.bo[pane.buf].modifiable)
 	end)
 end)

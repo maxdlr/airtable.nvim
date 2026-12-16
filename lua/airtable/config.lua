@@ -62,6 +62,15 @@
 ---@field editable AirtableEditableField[]? Write operation — only these fields are editable
 ---@field style AirtableBufferStyle?
 ---@field autosave AirtableAutosave?
+---@field layout AirtableLayoutPane[]? The record view's panes, in order. Default: built
+---  from the fields (editable or not, short or long), the comments last.
+---@field stack_below integer? Window width under which half panes stack. Default: 100
+
+---@class AirtableLayoutPane
+---@field title string?
+---@field fields string[]? Airtable field names, each in `buffer.fields` and in one pane only
+---@field width 'full'|'half'? Two consecutive half panes sit side by side. Default: "full"
+---@field comments boolean? The comments pane (title optional)
 
 ---@class AirtableDateFormats
 ---@field datetime string? Placeholders: {DD} {MM} {YYYY} {HH} {mm}
@@ -107,6 +116,7 @@ local defaults = {
 			{ key = "description", field = "Description" },
 		},
 		autosave = { enabled = true, debounce_ms = 1000 },
+		stack_below = 100,
 	},
 	pickers = {
 		{
@@ -287,9 +297,51 @@ local function check_date_format(where, date_format)
 	end
 end
 
+--- Warns about `buffer.layout` entries the record view skips: unknown fields, a field
+--- in two panes, a bad width. Lists replace each other whole, never merged by index.
+local function check_layout()
+	local buffer = M.options.buffer
+	if type(buffer.stack_below) ~= "number" or buffer.stack_below < 0 then
+		notify("Config Error", '"buffer.stack_below" must be a number >= 0', vim.log.levels.ERROR)
+		buffer.stack_below = defaults.buffer.stack_below
+	end
+	if buffer.layout == nil then
+		return
+	end
+	if type(buffer.layout) ~= "table" then
+		notify("Config Error", '"buffer.layout" must be a list of panes', vim.log.levels.ERROR)
+		buffer.layout = nil
+		return
+	end
+	local known, seen = {}, {}
+	for _, entry in ipairs(buffer.fields or {}) do
+		known[entry.field or ""] = true
+	end
+	for i, pane in ipairs(buffer.layout) do
+		local where = string.format('"buffer.layout" pane %d', i)
+		if pane.width ~= nil and pane.width ~= "full" and pane.width ~= "half" then
+			notify("Config Warning", where .. ' has width "' .. tostring(pane.width) .. '": expected "full" or "half"', vim.log.levels.WARN)
+		end
+		if not pane.comments then
+			for _, name in ipairs(type(pane.fields) == "table" and pane.fields or {}) do
+				if not known[name] then
+					notify("Config Warning", string.format('%s: field "%s" is not in "buffer.fields", skipped', where, name), vim.log.levels.WARN)
+				elseif seen[name] then
+					notify("Config Warning", string.format('%s: field "%s" is already in pane %d, skipped', where, name, seen[name]), vim.log.levels.WARN)
+				else
+					seen[name] = i
+				end
+			end
+		end
+	end
+end
+
 function M.setup(opts)
 	opts = opts or {}
 	M.options = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts)
+	if opts.buffer and opts.buffer.layout then
+		M.options.buffer.layout = vim.deepcopy(opts.buffer.layout)
+	end
 
 	if M.options.base_id == "" then
 		notify("Config Error", '"base_id" is not set', vim.log.levels.ERROR)
@@ -420,6 +472,8 @@ function M.setup(opts)
 			autosave.debounce_ms = defaults.buffer.autosave.debounce_ms
 		end
 	end
+
+	check_layout()
 
 	for _, editable in ipairs(M.options.buffer.editable or {}) do
 		if not editable.field or editable.field == "" then

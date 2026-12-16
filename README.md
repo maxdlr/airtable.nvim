@@ -383,8 +383,8 @@ feature-flag-xyz         " matches only if it's in the visible row
 --feature-flag-xyz       " matches anywhere in the record's configured fields
 ```
 
-The picker title shows the number of records (`Mine · 12`), and a spinner while they
-load. `<Tab>` selects records. Pasting an Airtable record URL, or a record id
+The picker opens at once, with a spinner in its title while records load, then the
+number of records (`Mine · 12`), or `no records`. `<Tab>` selects records. Pasting an Airtable record URL, or a record id
 (`rec` + 14 characters), in the search and pressing `<CR>` opens that record directly,
 even though no row matches it (done on confirm, since a URL matches nothing).
 
@@ -403,15 +403,42 @@ Inside a record buffer:
 | ------ | ----------------------------------------------------------------- |
 | `<CR>` | Actions, those about the field under the cursor first (see below) |
 | `go`   | Open the URL under the cursor                                     |
-| `za`   | Fold the section under the cursor into one line, or unfold it     |
+| `za`   | Fold the pane of the cursor to one row, or unfold it              |
+| `<C-hjkl>` | Go to the pane on the left, below, above or on the right      |
 | `q`    | Save what is pending, then close the record (`:bdelete`)          |
 | `?`    | Help: the keys and the menu actions, in a float                   |
 | `:w`   | Save pending text edits now, in the background                    |
 
-Sections are separated by a faint virtual line. When the table has a *last modified
-time* field, the line under the title shows `updated 2d ago`. Opening a record that a
-window of the current tab page already shows focuses that window. Floats that only show
-information (help, comments) are centered and close with `q` or `<Esc>`.
+The record is one buffer for windows, splits, `:e` and `:b`, laid out as panes: floats
+anchored to its window. The header is one line on top: the title, the save state and,
+when the table has a *last modified time* field, `updated 2d ago`. The record fits the
+window, with no page to scroll: short panes take the rows their text needs, long panes
+(multiline and rich text) share the rest, and the pane of the cursor opens in full while
+the others shrink to a faint `+N lines`. The comments pane, when there are comments,
+lists them newest first, those mentioning you first (`<CR>` opens the record in the
+browser). Sections inside a pane are separated by a faint virtual line. Opening a record
+that a window of the current tab page already shows focuses that window. Floats that
+only show information (help, comments) are centered and close with `q` or `<Esc>`.
+
+**Panes: `buffer.layout`.** Without it, panes come from facts only: the title in the
+header, then the editable short fields, the editable long fields, the read-only short
+fields and the read-only long fields, empty groups skipped, the comments last. To choose:
+
+```lua
+buffer = {
+  layout = {
+    { title = "Ticket", fields = { "Status", "Assignee" }, width = "half" },
+    { title = "Links", fields = { "PR link" }, width = "half" }, -- beside "Ticket"
+    { title = "Spec", fields = { "Description" } },
+    { comments = true },
+  },
+  stack_below = 100, -- under this window width, half panes stack
+},
+```
+
+Field names come from `buffer.fields`; an unknown one, or one already in a pane, is
+skipped with a warning. Fields in no pane go into a last "Other" pane, and the comments
+go last when no `{ comments = true }` pane is listed.
 
 **GitHub PR links.** With [prs.nvim](https://github.com/maxdlr/prs.nvim) installed, a
 record's links to GitHub pull requests get more keys. Without it, none of these exist.
@@ -457,7 +484,7 @@ vim.keymap.set('n', '<leader>ac', '<Plug>(airtable-comments)')
 | `comments`     | both          | Browse its comments                                           |
 | `refresh`      | record buffer | Reload the record                                             |
 | `help`         | record buffer | The help float                                                |
-| `fold`         | record buffer | Fold or unfold the section (`za`)                             |
+| `fold`         | record buffer | Fold or unfold the pane (`za`)                                |
 | `open_link`    | record buffer | Open the link in the field under the cursor                   |
 | `open_pr`      | record buffer | Open that PR in a prs.nvim buffer                             |
 | `copy_field`   | record buffer | Copy the field under the cursor                               |

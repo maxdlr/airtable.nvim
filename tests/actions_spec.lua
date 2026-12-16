@@ -1,4 +1,5 @@
 local helpers = require("tests.helpers")
+local panes = require("tests.panes")
 local actions = require("airtable.actions")
 local api = require("airtable.api")
 local compose = require("airtable.compose")
@@ -21,13 +22,22 @@ end
 describe("record buffer menu", function()
 	local session, restores, server, updates, chose, schema
 
+	---Goes to the pane showing `text`, on its line.
 	local function goto_text(text)
-		local lines = vim.api.nvim_buf_get_lines(session.buf, 0, -1, false)
-		local row = helpers.find_row(lines, text)
-		vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+		for _, pane in ipairs(session.panes) do
+			local row = helpers.find_row(vim.api.nvim_buf_get_lines(pane.buf, 0, -1, false), text)
+			if row then
+				panes.enter(session, pane.id)
+				vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+				return
+			end
+		end
+		error("no pane shows " .. text)
 	end
-	local function goto_row(row)
-		vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+	---The Status pill: the first row of the editable fields' pane.
+	local function goto_status()
+		panes.enter(session, "editable")
+		vim.api.nvim_win_set_cursor(0, { 1, 0 })
 	end
 
 	before_each(function()
@@ -44,6 +54,7 @@ describe("record buffer menu", function()
 		})
 		restores = {
 			restore_notify,
+			panes.stub_comments(api),
 			helpers.stub(api, {
 				get_fields = function(cb)
 					cb(schema, nil)
@@ -96,7 +107,7 @@ describe("record buffer menu", function()
 		assert.same({ "Edit Description", "Copy Description", "─────────── record" }, vim.list_slice(l, 1, 3))
 		assert.equals(1, count(l, "Edit Description"))
 
-		goto_row(3)
+		goto_status()
 		l = labels(actions.buffer_items(session))
 		assert.same({ "Status…", "Copy Status" }, vim.list_slice(l, 1, 2))
 		assert.equals(1, count(l, "Status…"))
@@ -143,7 +154,7 @@ describe("record buffer menu", function()
 			local K = vim.fn.maparg("K", "n", false, true).callback
 			local gb = vim.fn.maparg("gb", "n", false, true).callback
 
-			goto_text("## Notes")
+			goto_text("_Empty._")
 			assert.equals("K", K())
 			gb()
 			assert.same({}, opened)
@@ -167,12 +178,12 @@ describe("record buffer menu", function()
 	end)
 
 	it("starts with the record's actions on an empty read-only field", function()
-		goto_text("## Notes")
+		goto_text("_Empty._")
 		assert.equals("Open in browser", labels(actions.buffer_items(session))[1])
 	end)
 
 	it("picks a select value from its colored choices, current one preselected", function()
-		goto_row(3)
+		goto_status()
 		actions.buffer_items(session)[1].action()
 		assert.equals("Status", chose.title)
 		assert.same({ "Todo" }, chose.opts.selected)
@@ -184,7 +195,7 @@ describe("record buffer menu", function()
 	it("sends every value of a multiple select", function()
 		schema.Status.type = "multipleSelects"
 		server.fields.Status = { "Todo" }
-		goto_row(3)
+		goto_status()
 		actions.buffer_items(session)[1].action()
 		assert.is_true(chose.opts.multi)
 		assert.same({ { Status = { "Done" } } }, updates)
@@ -196,7 +207,7 @@ describe("record buffer menu", function()
 		helpers.setup({ buffer = { editable = editable } })
 		schema.Hours = { type = "number" }
 		session.record.fields.Hours = 2
-		goto_text("## Notes")
+		goto_text("_Empty._")
 		local item = vim.tbl_filter(function(i)
 			return i.label == "Edit Hours"
 		end, actions.buffer_items(session))[1]
@@ -206,7 +217,8 @@ describe("record buffer menu", function()
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "4.5" })
 		vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(compose.SAVE_KEY, true, false, true), "xt", false)
 		assert.same({ { Hours = 4.5 } }, updates)
-		assert.equals(session.buf, vim.api.nvim_get_current_buf())
+		assert.equals("read_only_text", view.pane_of(vim.api.nvim_get_current_buf()).id)
+		assert.equals(session, view.session(vim.api.nvim_get_current_buf()))
 	end)
 end)
 

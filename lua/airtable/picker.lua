@@ -322,7 +322,11 @@ local function show_loading(snacks_picker, name)
 			timer:close()
 		end
 		vim.schedule(function()
-			set_title(snacks_picker, count and string.format("%s · %d", name, count) or name)
+			if count == 0 then
+				set_title(snacks_picker, name .. " · no records")
+			else
+				set_title(snacks_picker, count and string.format("%s · %d", name, count) or name)
+			end
 		end)
 	end
 	timer:start(
@@ -396,10 +400,41 @@ function M.pick(picker, fetch_records, opts)
 		schema = fields
 	end)
 
+	local items ---@type table[]?
+	local function on_records(records, err)
+		if err then
+			stop_loading()
+			notify.error(err)
+			vim.schedule(function()
+				if not snacks_picker.closed then
+					snacks_picker:close()
+				end
+			end)
+			return
+		end
+		items = vim.tbl_map(function(record)
+			return make_item(record, picker)
+		end, records)
+		if #records == 0 then
+			stop_loading(0)
+			notify.notify("No Records", string.format('no records for picker "%s"', picker.name), vim.log.levels.INFO)
+			return
+		end
+		stop_loading(#records)
+		vim.schedule(function()
+			if not snacks_picker.closed then
+				snacks_picker:find()
+			end
+		end)
+	end
+
 	local key_actions, key_win = configured_keys()
 	snacks_picker = Snacks.picker.pick({
 		title = picker.name,
-		show_empty = false,
+		--- Shown at once, empty, so the spinner in the title is visible while loading:
+		--- snacks otherwise waits show_delay (5 s) for a first item.
+		show_empty = true,
+		show_delay = 0,
 		--- Otherwise closes on focus change when a sub-picker/edit window opens on top.
 		auto_close = false,
 		format = function(item)
@@ -410,44 +445,10 @@ function M.pick(picker, fetch_records, opts)
 		end),
 		actions = key_actions,
 		win = key_win,
-		finder = function(_, _)
-			return function(cb)
-				--- Bridges fetch_records's async callback into Snacks' coroutine-based
-				--- finder via suspend/resume, same pattern as Snacks' own proc.lua source.
-				--- Guarded with `done` since the callback could fire before suspend() runs.
-				local async = require("snacks.picker.util.async").running()
-				local done = false
-
-				fetch_records(function(records, err)
-					if err then
-						stop_loading()
-						notify.error(err)
-					elseif #records == 0 then
-						stop_loading(0)
-						notify.notify(
-							"No Records",
-							string.format('no records for picker "%s"', picker.name),
-							vim.log.levels.INFO
-						)
-					else
-						stop_loading(#records)
-						for _, record in ipairs(records) do
-							if snacks_picker.closed then
-								break
-							end
-							cb(make_item(record, picker))
-						end
-					end
-					done = true
-					if async and not snacks_picker.closed then
-						async:resume()
-					end
-				end)
-
-				if async and not done then
-					async:suspend()
-				end
-			end
+		--- No items while fetching; on_records re-runs it. No finder coroutine is left
+		--- suspended: snacks errors when a picker closes on one.
+		finder = function()
+			return items or {}
 		end,
 		confirm = function(p, item)
 			local record_id = link.find(p.input.filter.pattern or "")
@@ -461,6 +462,7 @@ function M.pick(picker, fetch_records, opts)
 		end,
 	})
 	stop_loading = show_loading(snacks_picker, picker.name)
+	fetch_records(on_records)
 
 	patch_matcher_for_deep_search(snacks_picker)
 	return snacks_picker

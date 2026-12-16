@@ -87,7 +87,10 @@ describe("record layout look", function()
 		for i, rule in ipairs(rules) do
 			assert.equals("AirtableRule", rule.opts.virt_lines[1][1][2])
 			assert.is_true(rule.line < layout.sections[i + 1].row)
-			assert.are_not.equal("", layout.lines[rule.line + 1])
+			local overlay = vim.tbl_filter(function(m)
+				return m.line == rule.line and m.opts.virt_text_pos == "overlay"
+			end, layout.extmarks)
+			assert.is_true(layout.lines[rule.line + 1] ~= "" or #overlay > 0)
 		end
 	end)
 

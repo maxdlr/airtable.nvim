@@ -128,12 +128,14 @@ M.RULE_WIDTH = 48
 ---A faint line below the last text row of each section but the last.
 ---@param lines string[]
 ---@param sections { key: string, row: integer }[]
+---@param virtual_rows table<integer, boolean> rows drawn by overlay text on an empty line
 ---@return { line: integer, col: integer, opts: table }[]
-local function rule_marks(lines, sections)
+local function rule_marks(lines, sections, virtual_rows)
 	local marks = {}
 	for i = 2, #sections do
 		local row = sections[i].row - 1
-		while row > 0 and lines[row + 1] == "" do
+		--- Never walk past the previous section's start, so two boundaries can't share a row.
+		while row > sections[i - 1].row and lines[row + 1] == "" and not virtual_rows[row] do
 			row = row - 1
 		end
 		table.insert(marks, {
@@ -180,6 +182,7 @@ function M.layout(record, opts)
 	local fields = config.options.buffer.fields
 
 	local lines, extmarks, regions, sections = {}, {}, {}, {}
+	local virtual_rows = {}
 
 	local function is_inline(field)
 		if not opts.editable or not config.is_inline_editable(field) then
@@ -203,9 +206,13 @@ function M.layout(record, opts)
 			break
 		end
 	end
-	table.insert(sections, { key = title_entry and title_entry.key or "title", row = 0 })
+	if opts.title ~= false then
+		table.insert(sections, { key = title_entry and title_entry.key or "title", row = 0 })
+	end
 
-	if title_entry and is_inline(title_entry.field) then
+	if opts.title == false then
+		lines = {}
+	elseif title_entry and is_inline(title_entry.field) then
 		local baseline = (format.field(record.fields[title_entry.field]):gsub("\n", " "))
 		local text = ((values[title_entry.field] or baseline):gsub("\n", " "))
 		lines = { "# " .. text, "" }
@@ -227,18 +234,22 @@ function M.layout(record, opts)
 		lines = { "# " .. title, "" }
 	end
 
-	if title_entry and config.editable_entry(title_entry.field) then
+	if opts.title ~= false and title_entry and config.editable_entry(title_entry.field) then
 		table.insert(extmarks, {
 			line = 0,
 			col = 0,
 			opts = { virt_text = { { M.left_border(), M.border_hl(title_entry.field) } }, virt_text_pos = "inline" },
 		})
 	end
+	if opts.header then
+		return { lines = { lines[1] }, extmarks = extmarks, regions = regions, sections = sections, virtual_rows = {} }
+	end
+	local headings = opts.headings ~= false
 
 	for _, entry in ipairs(fields) do
 		local key = entry.key
 		local field = entry.field
-		if config.is_title_key(key) or exclude[key] then
+		if config.is_title_key(key) or exclude[key] or (opts.keys and not opts.keys[key]) then
 			goto continue
 		end
 
@@ -289,11 +300,13 @@ function M.layout(record, opts)
 			else
 				--- Pill-classified keys render as plain sections when inline-editable:
 				--- a pill is virtual text, which can't be typed into.
-				table.insert(lines, "## " .. heading)
-				table.insert(extmarks, section_mark(#lines - 1, #lines[#lines]))
-				table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
-				table.insert(lines, "")
-				table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
+				if headings then
+					table.insert(lines, "## " .. heading)
+					table.insert(extmarks, section_mark(#lines - 1, #lines[#lines]))
+					table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
+					table.insert(lines, "")
+					table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
+				end
 				local start_row = #lines
 				vim.list_extend(lines, body)
 				local end_row = #lines - 1
@@ -321,6 +334,7 @@ function M.layout(record, opts)
 		if section_style == "pill" then
 			table.insert(lines, "")
 			table.insert(lines, "")
+			virtual_rows[#lines - 1] = true
 			table.insert(extmarks, {
 				line = #lines - 1,
 				col = 0,
@@ -350,11 +364,13 @@ function M.layout(record, opts)
 			end
 			table.insert(lines, "")
 		else
-			table.insert(lines, "## " .. heading)
-			table.insert(extmarks, section_mark(#lines - 1, #lines[#lines]))
-			table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
-			table.insert(lines, "")
-			table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
+			if headings then
+				table.insert(lines, "## " .. heading)
+				table.insert(extmarks, section_mark(#lines - 1, #lines[#lines]))
+				table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
+				table.insert(lines, "")
+				table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
+			end
 			for _, body_line in ipairs(vim.split(text, "\n", { plain = true })) do
 				table.insert(lines, body_line)
 				table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
@@ -372,8 +388,8 @@ function M.layout(record, opts)
 		::continue::
 	end
 
-	vim.list_extend(extmarks, rule_marks(lines, sections))
-	local updated = updated_text(record, schema)
+	vim.list_extend(extmarks, rule_marks(lines, sections, virtual_rows))
+	local updated = opts.title ~= false and updated_text(record, schema)
 	if updated and lines[2] == "" then
 		table.insert(extmarks, {
 			line = 1,
@@ -382,6 +398,60 @@ function M.layout(record, opts)
 		})
 	end
 
+	return { lines = lines, extmarks = extmarks, regions = regions, sections = sections }
+end
+
+M.updated_text = updated_text
+M.heading_for = heading_for
+
+---Drops the blank rows at both ends of a layout (a pane's border frames it already).
+---Rows holding a region or a mark (a pill is drawn on an empty row) are kept.
+---@param layout AirtableLayout
+---@return AirtableLayout
+function M.trim(layout)
+	local kept = {}
+	for _, mark in ipairs(layout.extmarks) do
+		if not mark.opts.virt_lines then
+			kept[mark.line] = true
+		end
+	end
+	for _, region in ipairs(layout.regions) do
+		for row = region.start_row, region.end_row do
+			kept[row] = true
+		end
+	end
+	local function blank(row)
+		return layout.lines[row + 1] == "" and not kept[row]
+	end
+	local first, last = 0, #layout.lines - 1
+	while first <= last and blank(first) do
+		first = first + 1
+	end
+	while last >= first and blank(last) do
+		last = last - 1
+	end
+	if first > last then
+		return { lines = { "" }, extmarks = {}, regions = {}, sections = {} }
+	end
+	local function shift(row)
+		return math.max(0, math.min(row, last) - first)
+	end
+	local lines = vim.list_slice(layout.lines, first + 1, last + 1)
+	local extmarks = {}
+	for _, mark in ipairs(layout.extmarks) do
+		if mark.line >= first and mark.line <= last then
+			table.insert(extmarks, { line = mark.line - first, col = mark.col, opts = mark.opts })
+		end
+	end
+	local regions = vim.tbl_map(function(region)
+		return vim.tbl_extend("force", region, {
+			start_row = region.start_row - first,
+			end_row = region.end_row - first,
+		})
+	end, layout.regions)
+	local sections = vim.tbl_map(function(section)
+		return { key = section.key, row = shift(section.row) }
+	end, layout.sections)
 	return { lines = lines, extmarks = extmarks, regions = regions, sections = sections }
 end
 
