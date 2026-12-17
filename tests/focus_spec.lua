@@ -232,6 +232,68 @@ describe("focus restore", function()
 				assert_back()
 			end)
 
+			describe("in the comments pane", function()
+				before_each(function()
+					comments = {
+						{
+							id = "c1",
+							text = "hello @[usrME]",
+							createdTime = "2026-03-12T10:00:00.000Z",
+							author = { name = "Ann" },
+							mentioned = { usrME = { id = "usrME", displayName = "Me" } },
+						},
+					}
+					view.refresh(session)
+					vim.wait(30)
+					panes.enter(session, "comments")
+					vim.api.nvim_win_set_cursor(0, { 2, 1 })
+					vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 0 })
+					before = where()
+				end)
+
+				it("record menu from <CR>: starts with the comment, cancelled with <Esc>", function()
+					local first = actions.buffer_items(session)[1]
+					assert.equals("Show comment", first.label)
+					vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+					assert.is_true(wait_open("honcho_menu"))
+					assert.are_not.equal(before.win, vim.api.nvim_get_current_win())
+					snacks_pickers("honcho_menu")[1]:close()
+					assert.is_true(wait_closed("honcho_menu"))
+					assert.is_true(helpers.wait_for(function()
+						return vim.api.nvim_get_current_win() == before.win
+					end))
+					vim.wait(30)
+					assert_back()
+				end)
+
+				it("show comment float: the whole comment, closed with q or <Esc>", function()
+					actions.buffer_actions(session, { origin = focus.capture() }).show_comment.action()
+					assert.are_not.equal(before.win, vim.api.nvim_get_current_win())
+					assert.same({ "@Ann · 12/03  @", "hello @Me" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+					assert.equals("editor", vim.api.nvim_win_get_config(0).relative)
+					vim.api.nvim_feedkeys("q", "x", false)
+					assert_back()
+					actions.buffer_actions(session, { origin = focus.capture() }).show_comment.action()
+					vim.api.nvim_feedkeys(vim.keycode("<Esc>"), "x", false)
+					assert_back()
+				end)
+
+				it("za folds the comment under the cursor and opens it again, the cursor staying", function()
+					local pane = view.pane(session, "comments")
+					vim.api.nvim_feedkeys("za", "x", false)
+					assert.same({ "@Ann · 12/03  @  hello @Me" }, vim.api.nvim_buf_get_lines(pane.buf, 0, -1, false))
+					assert.same({ 1, 0 }, vim.api.nvim_win_get_cursor(0))
+					vim.api.nvim_feedkeys("za", "x", false)
+					assert.same({ "@Ann · 12/03  @", "hello @Me" }, vim.api.nvim_buf_get_lines(pane.buf, 0, -1, false))
+					assert.equals(vim.api.nvim_get_current_buf(), pane.buf)
+				end)
+
+				it("has no menu entry for a comment when the cursor is not on one", function()
+					panes.enter(session, "editable_text")
+					assert.are_not.equal("Show comment", actions.buffer_items(session)[1].label)
+				end)
+			end)
+
 			it("edit float (a text field the buffer doesn't show): closed with q", function()
 				local editable = vim.deepcopy(config.options.buffer.editable)
 				table.insert(editable, { field = "Hours", type = "text" })

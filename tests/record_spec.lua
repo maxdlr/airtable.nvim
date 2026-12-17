@@ -307,7 +307,7 @@ describe("record buffers", function()
 			local session = open()
 			local win = host_of(session)
 			local pane = vim.api.nvim_get_current_buf()
-			cursor_on("## Pr_link")
+			cursor_on("Estimate")
 			feed("q")
 			assert.is_false(vim.api.nvim_buf_is_loaded(session.buf))
 			assert.is_false(vim.api.nvim_buf_is_valid(pane))
@@ -401,7 +401,7 @@ describe("record buffers", function()
 
 		it("folds nothing when no pane is folded", function()
 			local session = open()
-			for _, id in ipairs({ "editable", "editable_text", "read_only_text" }) do
+			for _, id in ipairs({ "editable", "editable_text" }) do
 				assert.is_nil(title(float_of(session, id)):find("▸", 1, true), id)
 			end
 		end)
@@ -535,6 +535,12 @@ describe("record buffers", function()
 			return found
 		end
 
+		local function cue_text(mark)
+			return table.concat(vim.tbl_map(function(chunk)
+				return chunk[1]
+			end, mark[4].virt_text), "")
+		end
+
 		it("fetches in the background and shows state, CI and review next to the link", function()
 			local session = open()
 			assert.same({ "o/r#7" }, fetches)
@@ -545,8 +551,7 @@ describe("record buffers", function()
 			end))
 			local mark = marks(session)[1]
 			assert.matches("pull/7", vim.api.nvim_buf_get_lines(mark.buf, mark[2], mark[2] + 1, false)[1])
-			assert.equals("  open · CI ✓ · approved", marks(session)[1][4].virt_text[1][1])
-			assert.equals("Comment", marks(session)[1][4].virt_text[1][2])
+			assert.equals("  ● open · CI ✓ · ✓", cue_text(marks(session)[1]))
 		end)
 
 		it("does not block opening the record while the PR loads", function()
@@ -561,7 +566,7 @@ describe("record buffers", function()
 			assert.is_true(helpers.wait_for(function()
 				return #marks(session) == 1
 			end))
-			assert.equals("  merged", marks(session)[1][4].virt_text[1][1])
+			assert.equals("  ● merged", cue_text(marks(session)[1]))
 			vim.api.nvim_buf_delete(session.buf, { force = true })
 			session = open()
 			assert.same({ "o/r#7" }, fetches)
@@ -579,10 +584,15 @@ describe("record buffers", function()
 			end))
 		end)
 
-		it("summarizes failing and pending CI, drafts and requested changes", function()
-			assert.equals("draft · CI ✗", github.summarize(pr({ is_draft = true, review_decision = vim.NIL, checks = { { state = "failure" }, { state = "success" } } })))
-			assert.equals("open · CI … · changes requested", github.summarize(pr({ review_decision = "CHANGES_REQUESTED", checks = { { state = "pending" } } })))
-			assert.equals("closed", github.summarize(pr({ state = "CLOSED", review_decision = vim.NIL, checks = {} })))
+		it("shows failing and pending CI, drafts and requested changes", function()
+			local function text(extra)
+				return table.concat(vim.tbl_map(function(chunk)
+					return chunk[1]
+				end, github.cue_chunks(github.info(pr(extra)))), "")
+			end
+			assert.equals("○ draft · CI ✓ 1 ✗ 1", text({ is_draft = true, review_decision = vim.NIL, checks = { { state = "failure" }, { state = "success" } } }))
+			assert.equals("● open · CI ● 1 · ✗ changes requested", text({ review_decision = "CHANGES_REQUESTED", checks = { { state = "pending" } } }))
+			assert.equals("● closed", text({ state = "CLOSED", review_decision = vim.NIL, checks = {} }))
 		end)
 
 		it("shows nothing when the fetch fails, and does not retry on its own", function()

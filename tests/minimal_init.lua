@@ -53,9 +53,27 @@ local function find_snacks()
 	end
 end
 
+---@return string? legolar.nvim, optional: without it the built-in pane layout runs alone
+local function find_legolar()
+	local candidates = {
+		vim.env.LEGOLAR_DIR or "",
+		vim.fs.joinpath(root, "..", "legolar.nvim"),
+		vim.fn.stdpath("data") .. "/site/pack/core/opt/legolar.nvim",
+	}
+	for _, path in ipairs(candidates) do
+		if path ~= "" and vim.uv.fs_stat(path) then
+			return path
+		end
+	end
+end
+
 vim.opt.rtp:prepend(root)
 vim.opt.rtp:prepend(find_plenary())
 vim.opt.rtp:append(find_honcho())
+local legolar = find_legolar()
+if legolar and vim.env.AIRTABLE_NO_LEGOLAR ~= "1" then
+	vim.opt.rtp:append(legolar)
+end
 local snacks = find_snacks()
 if snacks then
 	vim.opt.rtp:append(snacks)

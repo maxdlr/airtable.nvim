@@ -64,12 +64,19 @@
 ---@field autosave AirtableAutosave?
 ---@field layout AirtableLayoutPane[]? The record view's panes, in order. Default: built
 ---  from the fields (editable or not, short or long), the comments last.
----@field stack_below integer? Window width under which half panes stack. Default: 100
+---@field stack_below integer? Window width under which the panes are in one column. Default: 100
+---@field wide_from integer? Window width from which they are in three columns, else two. Default: 170
+---@field header AirtableHeaderConfig? What the header shows under the title. Default:
+---  derived from the fields present, by the words in their keys.
+
+---@class AirtableHeaderConfig
+---@field chip string? Airtable field name drawn as the status chip
+---@field cues string[]? Airtable field names drawn after it, in order
 
 ---@class AirtableLayoutPane
 ---@field title string?
 ---@field fields string[]? Airtable field names, each in `buffer.fields` and in one pane only
----@field width 'full'|'half'? Two consecutive half panes sit side by side. Default: "full"
+---@field width 'full'|'half'? Kept for older configs: the panes flow into columns by order, whatever their width.
 ---@field comments boolean? The comments pane (title optional)
 
 ---@class AirtableDateFormats
@@ -117,6 +124,7 @@ local defaults = {
 		},
 		autosave = { enabled = true, debounce_ms = 1000 },
 		stack_below = 100,
+		wide_from = 170,
 	},
 	pickers = {
 		{
@@ -305,6 +313,10 @@ local function check_layout()
 		notify("Config Error", '"buffer.stack_below" must be a number >= 0', vim.log.levels.ERROR)
 		buffer.stack_below = defaults.buffer.stack_below
 	end
+	if type(buffer.wide_from) ~= "number" or buffer.wide_from < buffer.stack_below then
+		notify("Config Error", '"buffer.wide_from" must be a number >= "buffer.stack_below"', vim.log.levels.ERROR)
+		buffer.wide_from = math.max(defaults.buffer.wide_from, buffer.stack_below)
+	end
 	if buffer.layout == nil then
 		return
 	end
@@ -336,11 +348,34 @@ local function check_layout()
 	end
 end
 
+---`buffer.header`: `chip` is a field name, `cues` a list of field names. Anything else
+---is dropped, so the header falls back to the fields found by their names.
+local function check_header()
+	local header = M.options.buffer.header
+	if header == nil then
+		return
+	end
+	local ok = type(header) == "table" and (header.chip == nil or type(header.chip) == "string")
+	if ok and header.cues ~= nil then
+		ok = type(header.cues) == "table"
+		for _, name in ipairs(ok and header.cues or {}) do
+			ok = ok and type(name) == "string"
+		end
+	end
+	if not ok then
+		notify("Config Error", '"buffer.header" must be { chip = "<field>", cues = { "<field>", ... } }', vim.log.levels.ERROR)
+		M.options.buffer.header = nil
+	end
+end
+
 function M.setup(opts)
 	opts = opts or {}
 	M.options = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts)
 	if opts.buffer and opts.buffer.layout then
 		M.options.buffer.layout = vim.deepcopy(opts.buffer.layout)
+	end
+	if opts.buffer and opts.buffer.header and opts.buffer.header.cues then
+		M.options.buffer.header.cues = vim.deepcopy(opts.buffer.header.cues)
 	end
 
 	if M.options.base_id == "" then
@@ -474,6 +509,7 @@ function M.setup(opts)
 	end
 
 	check_layout()
+	check_header()
 
 	for _, editable in ipairs(M.options.buffer.editable or {}) do
 		if not editable.field or editable.field == "" then

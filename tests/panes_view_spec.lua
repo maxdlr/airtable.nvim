@@ -112,14 +112,14 @@ describe("record panes", function()
 	end)
 
 	describe("header", function()
-		it("is one borderless row on top: the title, the save state and when it was updated", function()
+		it("is borderless on top: the title, a row of cues and a rule, the save state and when it was updated", function()
 			local session = open()
 			local win = float(session, "header")
 			local cfg = vim.api.nvim_win_get_config(win)
-			assert.same({ 0, 0, 1 }, { cfg.row, cfg.col, cfg.height })
+			assert.same({ 0, 0, 3 }, { cfg.row, cfg.col, cfg.height })
 			assert.equals(vim.api.nvim_win_get_width(the_view(session).host_win), cfg.width)
 			local buf = view.pane(session, "header").buf
-			assert.same({ "# Fix login" }, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+			assert.same({ "# Fix login", "", "" }, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
 			local right = vim.api.nvim_buf_get_extmarks(buf, view.NAMESPACE, 0, -1, { details = true })
 			local texts = vim.tbl_map(function(mark)
 				return mark[4].virt_text and mark[4].virt_text[1][1] or ""
@@ -164,13 +164,48 @@ describe("record panes", function()
 			assert.is_nil(float(session, "comments"))
 		end)
 
-		it("opens the record in the browser on <CR>", function()
+		it("opens the record menu on <CR>, and Open in browser is in it", function()
 			local session = open()
 			comments_cb({ comment("c1", 3, "Ann", "hello") }, nil)
 			settle()
 			panes.enter(session, "comments")
+			local menus = {}
+			local restore = helpers.stub(require("honcho"), {
+				menu = function(title, items)
+					table.insert(menus, items)
+				end,
+			})
 			vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
-			assert.same({ "https://airtable.com/appTEST/tblTEST/" .. ID }, opened)
+			restore()
+			assert.equals(1, #menus)
+			local labels = vim.tbl_map(function(item)
+				return item.label
+			end, menus[1])
+			assert.is_true(vim.tbl_contains(labels, "Open in browser"))
+			assert.is_true(vim.tbl_contains(labels, "Show comment"))
+			assert.same({}, opened)
+		end)
+
+		it("folds the comments after the third, counts them in its title and tells the last one when folded", function()
+			local session = open()
+			comments_cb({
+				comment("c1", 1, "Ann", "one"),
+				comment("c2", 2, "Bob", "two"),
+				comment("c3", 3, "Cy", "three"),
+				comment("c4", 4, "Di", "four"),
+				comment("c5", 5, "Ed", "hey @[usrME]", { usrME = { id = "usrME", displayName = "Me" } }),
+			}, nil)
+			settle()
+			local title = vim.api.nvim_win_get_config(float(session, "comments")).title[1][1]
+			assert.matches("Comments  5 · @ 1", title)
+			local pane = view.pane(session, "comments")
+			local lines = vim.api.nvim_buf_get_lines(pane.buf, 0, -1, false)
+			assert.equals("@Ed · 05/03  @", lines[1])
+			assert.is_truthy(vim.iter(lines):find("@Ann · 01/03  one"))
+			session.folded.comments = true
+			view._sync()
+			title = vim.api.nvim_win_get_config(float(session, "comments")).title[1][1]
+			assert.matches("▸ Comments  5 · @ 1  last @Ed ", title)
 		end)
 	end)
 
@@ -211,7 +246,7 @@ describe("record panes", function()
 			local grown = vim.api.nvim_win_get_config(float(session, "editable_text"))
 			assert.is_true(grown.height > description.height)
 			--- Taller than the window: it takes it all, and the other panes wait for <C-j>/<C-k>.
-			assert.equals(vim.api.nvim_win_get_height(the_view(session).host_win) - 3, grown.height)
+			assert.equals(vim.api.nvim_win_get_height(the_view(session).host_win) - 5, grown.height)
 			assert.is_nil(float(session, "read_only_text"))
 			vim.api.nvim_feedkeys(vim.keycode("<C-j>"), "x", false)
 			assert.equals("read_only_text", view.pane_of(vim.api.nvim_get_current_buf()).id)
@@ -219,31 +254,170 @@ describe("record panes", function()
 		end)
 	end)
 
-	describe("half panes", function()
-		it("sit side by side in a wide window and stack under buffer.stack_below", function()
-			vim.o.columns = 140
+	describe("columns", function()
+		local function cols(session)
+			local found = {}
+			for _, id in ipairs({ "pane1", "pane2", "pane3" }) do
+				found[id] = vim.api.nvim_win_get_config(float(session, id)).col
+			end
+			return found
+		end
+
+		before_each(function()
 			helpers.setup({
 				buffer = {
 					layout = {
-						{ title = "Ticket", fields = { "Status" }, width = "half" },
-						{ title = "Size", fields = { "Estimate" }, width = "half" },
-						{ fields = { "Description" } },
+						{ title = "Ticket", fields = { "Status" } },
+						{ title = "Size", fields = { "Estimate" } },
+						{ title = "Text", fields = { "Description", "PR link", "Notes" } },
 					},
 				},
 			})
+		end)
+
+		it("flow the panes in order: three wide, two mid, one stacked under buffer.stack_below", function()
+			vim.o.columns = 200
 			local session = open()
+			comments_cb({}, nil)
 			settle()
-			local a = vim.api.nvim_win_get_config(float(session, "pane1"))
-			local b = vim.api.nvim_win_get_config(float(session, "pane2"))
-			assert.equals(a.row, b.row)
-			assert.is_true(b.col > a.col)
+			local wide = cols(session)
+			assert.is_true(wide.pane1 < wide.pane2 and wide.pane2 < wide.pane3)
+
+			vim.o.columns = 140
+			settle()
+			local mid = cols(session)
+			assert.equals(mid.pane1, 0)
+			assert.is_true(mid.pane3 > 0)
+			assert.equals(2, #vim.tbl_keys(vim.iter(vim.tbl_values(mid)):fold({}, function(acc, col)
+				acc[col] = true
+				return acc
+			end)))
 
 			vim.o.columns = 80
 			settle()
-			a = vim.api.nvim_win_get_config(float(session, "pane1"))
-			b = vim.api.nvim_win_get_config(float(session, "pane2"))
-			assert.is_true(b.row > a.row)
-			assert.equals(a.col, b.col)
+			local narrow = cols(session)
+			assert.same({ 0, 0, 0 }, { narrow.pane1, narrow.pane2, narrow.pane3 })
+		end)
+
+		it("move the cursor with <C-l> and <C-h> to the pane beside, <C-j> and <C-k> along the column", function()
+			vim.o.columns = 140
+			local session = open()
+			comments_cb({}, nil)
+			settle()
+			panes.enter(session, "pane1")
+			local function current()
+				return view.pane_of(vim.api.nvim_get_current_buf()).id
+			end
+			vim.api.nvim_feedkeys(vim.keycode("<C-j>"), "x", false)
+			assert.equals("pane2", current())
+			vim.api.nvim_feedkeys(vim.keycode("<C-l>"), "x", false)
+			assert.equals("pane3", current())
+			vim.api.nvim_feedkeys(vim.keycode("<C-h>"), "x", false)
+			assert.is_truthy(current():match("^pane[12]$"))
+		end)
+	end)
+
+	describe("levels", function()
+		local function current_win_state()
+			return {
+				win = vim.api.nvim_get_current_win(),
+				buf = vim.api.nvim_get_current_buf(),
+				cursor = vim.api.nvim_win_get_cursor(0),
+				mode = vim.api.nvim_get_mode().mode,
+			}
+		end
+
+		local function visible(session)
+			local ids = {}
+			for id, win in pairs(the_view(session).wins) do
+				if id ~= "header" and vim.api.nvim_win_is_valid(win) then
+					table.insert(ids, id)
+				end
+			end
+			table.sort(ids)
+			return ids
+		end
+
+		it("= shows the pane alone, - shows the others again, then folds it, = opens it", function()
+			local session = open()
+			comments_cb({}, nil)
+			panes.enter(session, "Description")
+			settle()
+			local before = current_win_state()
+			assert.same({ "editable", "editable_text" }, visible(session))
+
+			vim.api.nvim_feedkeys("=", "x", false)
+			assert.same({ "editable_text" }, visible(session))
+			assert.same(before, current_win_state())
+			local cfg = vim.api.nvim_win_get_config(float(session, "editable_text"))
+			assert.equals(vim.api.nvim_win_get_width(the_view(session).host_win), cfg.width + 2)
+
+			vim.api.nvim_feedkeys("-", "x", false)
+			assert.same({ "editable", "editable_text" }, visible(session))
+			assert.same(before, current_win_state())
+
+			vim.api.nvim_feedkeys("-", "x", false)
+			assert.is_true(session.folded.editable_text)
+			assert.equals(1, vim.api.nvim_win_get_config(float(session, "editable_text")).height)
+			assert.same(before.win, vim.api.nvim_get_current_win())
+
+			vim.api.nvim_feedkeys("=", "x", false)
+			assert.is_nil(session.folded.editable_text)
+			assert.is_nil(session.zoomed)
+		end)
+
+		it("counts the panes left out in the header, and moving to another pane shows them again", function()
+			local session = open()
+			comments_cb({}, nil)
+			panes.enter(session, "Description")
+			settle()
+			local function header_right()
+				local buf = view.pane(session, "header").buf
+				for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, view.NAMESPACE, 0, -1, { details = true })) do
+					if mark[4].virt_text_pos == "right_align" then
+						return mark[4].virt_text[1][1]
+					end
+				end
+			end
+			assert.matches("^updated", header_right())
+			vim.api.nvim_feedkeys("=", "x", false)
+			assert.matches("^%+1 hidden · updated", header_right())
+			vim.api.nvim_feedkeys(vim.keycode("<C-k>"), "x", false)
+			assert.is_nil(session.zoomed)
+			assert.matches("^updated", header_right())
+		end)
+
+		it("is bindable: raise and lower are menu actions of the keys option", function()
+			helpers.setup({ keys = { raise = "gz", lower = "gx" } })
+			local session = open()
+			comments_cb({}, nil)
+			panes.enter(session, "Description")
+			vim.api.nvim_feedkeys("gz", "x", false)
+			assert.equals("editable_text", session.zoomed)
+			vim.api.nvim_feedkeys("gx", "x", false)
+			assert.is_nil(session.zoomed)
+		end)
+	end)
+
+	describe("borders", function()
+		it("are faint, the one of the pane with the cursor coloured; leaving the view fades it", function()
+			local session = open()
+			comments_cb({}, nil)
+			panes.enter(session, "Description")
+			settle()
+			local function hl(id)
+				return vim.wo[float(session, id)].winhighlight
+			end
+			assert.matches("FloatBorder:AirtableBorderActive", hl("editable_text"))
+			assert.matches("FloatBorder:AirtableBorder$", hl("editable"))
+			panes.enter(session, "editable")
+			settle()
+			assert.matches("FloatBorder:AirtableBorderActive", hl("editable"))
+			assert.matches("FloatBorder:AirtableBorder$", hl("editable_text"))
+			vim.cmd("vsplit")
+			vim.cmd("enew")
+			settle()
+			assert.matches("FloatBorder:AirtableBorder$", hl("editable"))
 		end)
 	end)
 

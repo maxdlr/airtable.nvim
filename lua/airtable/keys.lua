@@ -13,9 +13,12 @@ M.BUFFER_IDS = {
 	"browser",
 	"copy_url",
 	"comments",
+	"show_comment",
 	"refresh",
 	"help",
 	"fold",
+	"raise",
+	"lower",
 	"open_link",
 	"open_pr",
 	"copy_field",
@@ -63,6 +66,10 @@ function M.run_in_buffer(id)
 		view.toggle_fold(session)
 		return
 	end
+	if id == "raise" or id == "lower" then
+		view[id](session)
+		return
+	end
 	local item = require("airtable.actions").buffer_actions(session)[id]
 	if not item then
 		notify.notify("Not Available", id .. " has nothing to act on here", vim.log.levels.INFO)
@@ -104,7 +111,9 @@ function M.buffer_help(session)
 		{ "<CR>", "actions menu" },
 		{ "?", "this help" },
 		{ "q", "save and close the record" },
-		{ "za", "fold or unfold the pane" },
+		{ "za", "fold or unfold the pane (in the comments: the comment)" },
+		{ "=", "open the pane, then show it alone" },
+		{ "-", "show the others again, then fold the pane" },
 		{ "<C-h/j/k/l>", "go to the pane on the left, below, above, on the right" },
 		{ "go", "open the URL under the cursor" },
 		{ ":w", "save pending text edits now" },

@@ -269,6 +269,18 @@ function M.buffer_actions(session, ctx)
 			actions[id] = item
 		end
 	end
+	local comment = view().comment_at_cursor(session)
+	if comment then
+		actions.show_comment = {
+			icon = style.ICONS.comments,
+			label = "Show comment",
+			color = style.MENU.navigate,
+			desc = "@" .. (comment.author and comment.author.name or "Unknown"),
+			action = function()
+				require("airtable.comments").show(comment, session.viewer, ctx.origin)
+			end,
+		}
+	end
 	return actions
 end
 
@@ -297,6 +309,7 @@ function M.buffer_items(session, ctx)
 			actions[id] = nil
 		end
 	end
+	take("show_comment")
 	local entry = view().field_at_cursor(session)
 	if entry then
 		take(M.edit_id(entry.field))

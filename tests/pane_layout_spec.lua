@@ -52,37 +52,79 @@ describe("pane layout", function()
 		assert.equals(5, rects.a.hidden)
 	end)
 
-	it("puts two consecutive half panes side by side, and stacks them under stack_below", function()
-		local slots = { slot("a", 2, { half = true }), slot("b", 4, { half = true }), slot("c", 1) }
-		local rects, stacked = layout.compute(120, 30, slots, { stack_below = 100 })
-		rects = by_id(rects)
-		assert.is_false(stacked)
-		assert.equals(rects.a.row, rects.b.row)
-		assert.same({ 0, 60, 60, 60 }, { rects.a.col, rects.a.width, rects.b.col, rects.b.width })
-		assert.equals(4, rects.a.height)
-		assert.equals(rects.a.row + 4 + 2, rects.c.row)
-
-		local narrow, is_stacked = layout.compute(90, 30, slots, { stack_below = 100 })
-		narrow = by_id(narrow)
-		assert.is_true(is_stacked)
-		assert.equals(90, narrow.a.width)
-		assert.is_true(narrow.b.row > narrow.a.row)
+	it("has one column under stack_below, two under wide_from, else three", function()
+		assert.same({ 1, 1, 2, 2, 3 }, {
+			layout.columns_for(80),
+			layout.columns_for(99),
+			layout.columns_for(100),
+			layout.columns_for(169),
+			layout.columns_for(170),
+		})
+		assert.same({ 1, 2, 3 }, {
+			layout.columns_for(120, { stack_below = 130 }),
+			layout.columns_for(120, { stack_below = 100, wide_from = 130 }),
+			layout.columns_for(120, { stack_below = 100, wide_from = 110 }),
+		})
 	end)
 
-	it("moves up and down by row of panes, left and right inside a row", function()
+	it("cuts the panes, in order, into columns of the least tall tallest one", function()
+		local slots = { slot("a", 5), slot("b", 3), slot("c", 8), slot("d", 7), slot("e", 5), slot("f", 15) }
+		local rects, columns = layout.compute(180, 60, slots)
+		rects = by_id(rects)
+		assert.equals(3, columns)
+		assert.same({ 1, 1, 1, 2, 2, 3 }, { rects.a.column, rects.b.column, rects.c.column, rects.d.column, rects.e.column, rects.f.column })
+		assert.same({ 0, 60, 60, 60 }, { rects.a.col, rects.a.width, rects.d.col, rects.d.width })
+		assert.same({ 120, 60 }, { rects.f.col, rects.f.width })
+		assert.same({ 1, 1 + 5 + 2, 1, 1 + 7 + 2 }, { rects.a.row, rects.b.row, rects.d.row, rects.e.row })
+		assert.equals(5, rects.a.height)
+	end)
+
+	it("uses fewer columns than panes, and one column when narrow", function()
+		local rects, columns = layout.compute(180, 30, { slot("a", 2), slot("b", 2) })
+		assert.equals(2, columns)
+		assert.same({ 0, 90, 90 }, { by_id(rects).a.col, by_id(rects).a.width, by_id(rects).b.col })
+		local narrow, narrow_columns = layout.compute(90, 30, { slot("a", 2), slot("b", 2) })
+		assert.equals(1, narrow_columns)
+		assert.is_true(by_id(narrow).b.row > by_id(narrow).a.row)
+		assert.equals(90, by_id(narrow).b.width)
+	end)
+
+	it("gives each column its own room: the focused pane opens in full in its column only", function()
+		local slots = { slot("a", 30, { long = true }), slot("b", 30, { long = true }) }
+		local rects = by_id(layout.compute(120, 20, slots, { focus = "b" }))
+		assert.equals(17, rects.b.height)
+		assert.equals(17, rects.a.height)
+		assert.equals(rects.a.row, rects.b.row)
+	end)
+
+	it("shows only the zoomed pane, in the whole window, and counts the others as hidden", function()
+		local slots = { slot("a", 2), slot("b", 5), slot("c", 40) }
+		local rects = by_id(layout.compute(180, 30, slots, { zoom = "b" }))
+		assert.same({ 0, 0, 0 }, { rects.a.height, rects.c.height, rects.b.col })
+		assert.same({ 5, 180, 1 }, { rects.b.height, rects.b.width, rects.b.row })
+		local tall = by_id(layout.compute(180, 20, slots, { zoom = "c" }))
+		assert.same({ 17, 180, 23 }, { tall.c.height, tall.c.width, tall.c.hidden })
+	end)
+
+	it("moves up and down along a column, left and right to the nearest pane of the next", function()
 		local rects = { { id = "header", unit = 0 } }
 		vim.list_extend(rects, (layout.compute(120, 30, {
-			slot("a", 2, { half = true }),
-			slot("b", 2, { half = true }),
+			slot("a", 2),
+			slot("b", 2),
 			slot("c", 2),
 		}, { stack_below = 100 })))
-		assert.equals("b", layout.neighbor(rects, "a", "l"))
-		assert.equals("a", layout.neighbor(rects, "b", "h"))
+		assert.same({ 1, 1, 2 }, { rects[2].column, rects[3].column, rects[4].column })
+		assert.equals("c", layout.neighbor(rects, "a", "l"))
+		assert.equals("c", layout.neighbor(rects, "b", "l"))
+		assert.equals("a", layout.neighbor(rects, "c", "h"))
 		assert.is_nil(layout.neighbor(rects, "a", "h"))
-		assert.equals("c", layout.neighbor(rects, "b", "j"))
-		assert.equals("a", layout.neighbor(rects, "c", "k"))
-		assert.equals("header", layout.neighbor(rects, "a", "k"))
-		assert.equals("a", layout.neighbor(rects, "header", "j"))
+		assert.is_nil(layout.neighbor(rects, "c", "l"))
+		assert.equals("b", layout.neighbor(rects, "a", "j"))
+		assert.equals("a", layout.neighbor(rects, "b", "k"))
+		assert.is_nil(layout.neighbor(rects, "b", "j"))
 		assert.is_nil(layout.neighbor(rects, "c", "j"))
+		assert.equals("header", layout.neighbor(rects, "a", "k"))
+		assert.equals("header", layout.neighbor(rects, "c", "k"))
+		assert.equals("a", layout.neighbor(rects, "header", "j"))
 	end)
 end)

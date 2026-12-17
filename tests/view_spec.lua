@@ -107,7 +107,7 @@ describe("record buffer", function()
 		assert.are.equal("acwrite", vim.bo[header].buftype)
 		assert.is_not_nil(vim.treesitter.highlighter.active[header])
 		assert.are.equal("markdown", vim.treesitter.get_parser(header):lang())
-		assert.same({ "# Fix login" }, lines(header))
+		assert.same({ "# Fix login", "", "" }, lines(header))
 		assert.is_false(vim.bo[buf].modified)
 		assert.matches("airtable://Fix login$", vim.api.nvim_buf_get_name(buf))
 	end)
@@ -134,10 +134,10 @@ describe("record buffer", function()
 	it("is only modifiable while the cursor is inside an editable field", function()
 		local session = open()
 		local buf = panes.enter(session, "editable")
-		assert.equals("## Pr_link", lines(buf)[3])
-		cursor(2, 0)
+		assert.equals("Estimate  3", lines(buf)[3])
+		cursor(2, 0) -- its label
 		assert.is_false(vim.bo[buf].modifiable)
-		cursor(4, 0) -- the empty PR link value
+		cursor(2, 10) -- the value of Estimate
 		assert.is_true(vim.bo[buf].modifiable)
 		local header = panes.enter(session, "header")
 		cursor(0, 0) -- "#" of the title
@@ -171,11 +171,11 @@ describe("record buffer", function()
 		changed(header)
 		local buf = panes.enter(session, "editable")
 		vim.bo[buf].modifiable = true
-		vim.api.nvim_buf_set_lines(buf, 2, 3, false, { "## Hacked" })
+		vim.api.nvim_buf_set_lines(buf, 0, 1, false, { "## Hacked" })
 		changed(buf)
 
 		assert.is_true(helpers.wait_for(function()
-			return lines(buf)[3] == "## Pr_link"
+			return lines(buf)[1] == "Status     Todo "
 		end))
 		assert.are.equal("# Fix login!", lines(header)[1])
 		assert.is_true(vim.iter(notified):any(function(n)
@@ -196,7 +196,7 @@ describe("record buffer", function()
 		assert.is_true(helpers.wait_for(function()
 			return lines(header)[1] == "# Fix login pasted"
 		end))
-		assert.equals(1, #lines(header))
+		assert.equals(3, #lines(header))
 	end)
 
 	it("handles `dd` on a field's last line without touching the layout", function()
@@ -208,7 +208,7 @@ describe("record buffer", function()
 		assert.are.equal("Line 1", regions.text(buf, region(session, "Description")))
 		assert.same({ "Line 1" }, lines(buf))
 		local editable = view.pane(session, "editable").buf
-		assert.are.equal("## Pr_link", lines(editable)[3])
+		assert.are.equal("Estimate  3", lines(editable)[3])
 	end)
 
 	it("saves right away on :w, in the background", function()

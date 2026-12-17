@@ -61,6 +61,12 @@ describe("airtable.health", function()
 		assert.is_true(has(items, "error", "snacks.nvim not found"))
 		assert.is_true(has(items, "error", "AIRTABLE_TOKEN is not set"))
 		assert.is_true(has(items, "info", "prs.nvim not found"))
+		assert.is_true(has(items, "info", "legolar.nvim not found"))
+	end)
+
+	it("tells when legolar.nvim does the pane layout", function()
+		installed["legolar.layout"] = true
+		assert.is_true(has(health.collect(), "ok", "legolar.nvim found"))
 	end)
 
 	it("errors on an incomplete configuration", function()
@@ -72,6 +78,22 @@ describe("airtable.health", function()
 		assert.is_true(has(items, "error", "`base_id` is not set"))
 		assert.is_true(has(items, "error", "`table_name` is not set"))
 		assert.is_true(has(items, "error", "`default_filter` \"Nope\" matches no picker"))
+	end)
+
+	it("warns about an editable field that no pane of the record shows", function()
+		assert.is_false(has(health.collect(), "warn", "is not in `buffer.fields`"))
+		helpers.setup({
+			buffer = {
+				editable = {
+					{ field = "Title", type = "text" },
+					{ field = "LOE (Jours)", type = "text" },
+				},
+			},
+		})
+		local items = health.collect()
+		assert.is_true(has(items, "warn", '"LOE (Jours)" is not in `buffer.fields`'))
+		assert.is_false(has(items, "warn", '"Title"'))
+		assert.is_true(has(items, "ok", "configuration is valid"))
 	end)
 
 	it("reports through vim.health", function()

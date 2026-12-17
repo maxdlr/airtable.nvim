@@ -14,17 +14,20 @@ local edit = require("airtable.edit")
 local focus = require("airtable.focus")
 local format = require("airtable.format")
 local github = require("airtable.github")
+local headers = require("airtable.header")
 local notify = require("airtable.notify")
 local pane_layout = require("airtable.pane_layout")
 local panes = require("airtable.panes")
 local regions = require("airtable.regions")
 local render = require("airtable.render")
+local todo = require("airtable.todo")
 local ui = require("airtable.ui")
 
 local M = {}
 
 M.NAMESPACE = vim.api.nvim_create_namespace("airtable_view")
 M.SECTION_NS = vim.api.nvim_create_namespace("airtable_sections")
+M.PEOPLE_NS = vim.api.nvim_create_namespace("airtable_people")
 M.PR_NS = vim.api.nvim_create_namespace("airtable_prs")
 M.ZINDEX = 20
 M.LOADING_COMMENTS = "Loading comments…"
@@ -204,17 +207,24 @@ end
 local function pane_layout_of(session, pane, record, values)
 	local opts = { editable = true, schema = session.schema, values = values }
 	if pane.kind == "header" then
-		opts.header = true
-		return render.layout(record, opts)
+		opts.width = pane.width or vim.o.columns
+		opts.viewer = session.viewer
+		return (headers.layout(record, opts))
 	end
 	opts.title = false
 	opts.keys = {}
 	for _, key in ipairs(pane.keys) do
 		opts.keys[key] = true
 	end
-	opts.headings = #pane.keys > 1
-	return render.trim(render.layout(record, opts))
+	opts.rows = true
+	opts.labelled = #pane.keys > 1
+	local layout = render.layout(record, opts)
+	local empty = #layout.lines == 0
+	layout = render.trim(layout)
+	layout.empty = empty
+	return layout
 end
+
 
 ---@param buf integer
 ---@param lines string[]
@@ -237,10 +247,16 @@ end
 ---@param session AirtableSession
 ---@param pane AirtablePaneState
 local function render_comments(session, pane)
-	local lines, marks = { M.LOADING_COMMENTS }, { { line = 0, col = 0, opts = { hl_group = "Comment", end_col = #M.LOADING_COMMENTS } } }
+	local lines, marks, spans =
+		{ M.LOADING_COMMENTS }, { { line = 0, col = 0, opts = { hl_group = "Comment", end_col = #M.LOADING_COMMENTS } } }, {}
+	pane.meta, pane.meta_folded = nil, nil
 	if session.comments and #session.comments > 0 then
-		lines, marks = comments.layout(session.comments, session.viewer)
+		lines, marks, spans = comments.layout(session.comments, session.viewer, { folded = session.comment_folds })
+		local stats = comments.stats(session.comments, session.viewer)
+		pane.meta = tostring(stats.total) .. (stats.mentions > 0 and (" · @ " .. stats.mentions) or "")
+		pane.meta_folded = stats.last and ("last " .. stats.last.author .. " " .. stats.last.age) or nil
 	end
+	pane.spans = spans
 	vim.bo[pane.buf].modifiable = true
 	replace_lines(pane.buf, lines)
 	vim.bo[pane.buf].modifiable = false
@@ -248,6 +264,85 @@ local function render_comments(session, pane)
 	vim.api.nvim_buf_clear_namespace(pane.buf, M.NAMESPACE, 0, -1)
 	render.apply_extmarks(pane.buf, M.NAMESPACE, marks)
 	pane.rules, pane.line_count = 0, #lines
+end
+
+---The comment under the cursor of the comments pane.
+---@param session AirtableSession
+---@return table? comment
+---@return { id: string, first: integer, last: integer, folded: boolean }? span
+function M.comment_at_cursor(session)
+	local pane = current_pane(session)
+	local row = pane and pane.kind == "comments" and current_cursor(pane)
+	if not row then
+		return nil
+	end
+	for _, span in ipairs(pane.spans or {}) do
+		if row >= span.first and row <= span.last then
+			for _, comment in ipairs(session.comments or {}) do
+				if comment.id == span.id then
+					return comment, span
+				end
+			end
+		end
+	end
+end
+
+---The right end of the header's title row: how many panes the window left out, and when
+---the record was updated.
+---@param session AirtableSession
+---@param record AirtableRecord? default: the session's
+function M.draw_header_right(session, record)
+	local pane = M.pane(session, "header")
+	if not pane or not vim.api.nvim_buf_is_valid(pane.buf) then
+		return
+	end
+	local hidden = 0
+	for _, view in pairs(session.views) do
+		hidden = math.max(hidden, view.hidden or 0)
+	end
+	local parts = {}
+	if hidden > 0 then
+		table.insert(parts, string.format("+%d hidden", hidden))
+	end
+	local updated = render.updated_text(record or session.record, session.schema or {})
+	if updated then
+		table.insert(parts, updated)
+	end
+	if #parts == 0 then
+		if pane.right_mark then
+			pcall(vim.api.nvim_buf_del_extmark, pane.buf, M.NAMESPACE, pane.right_mark)
+			pane.right_mark = nil
+		end
+		return
+	end
+	pane.right_mark = vim.api.nvim_buf_set_extmark(pane.buf, M.NAMESPACE, 0, 0, {
+		id = pane.right_mark,
+		virt_text = { { table.concat(parts, " · "), "Comment" } },
+		virt_text_pos = "right_align",
+	})
+end
+
+---Colours the `@name`s of a pane: the viewer's in bold. The marks follow the text.
+---@param session AirtableSession
+---@param pane AirtablePaneState
+local function paint_people(session, pane)
+	for _, person in ipairs(pane.people or {}) do
+		local hl = headers.is_viewer(person, session.viewer) and "AirtableMe" or "AirtablePerson"
+		local row, col, end_row, end_col = person.line, person.col, person.line, person.end_col
+		if person.mark then
+			local pos = vim.api.nvim_buf_get_extmark_by_id(pane.buf, M.PEOPLE_NS, person.mark, { details = true })
+			if pos[1] then
+				row, col, end_row, end_col = pos[1], pos[2], pos[3].end_row, pos[3].end_col
+			end
+		end
+		person.mark = vim.api.nvim_buf_set_extmark(pane.buf, M.PEOPLE_NS, row, col, {
+			id = person.mark,
+			end_row = end_row,
+			end_col = end_col,
+			hl_group = hl,
+			priority = 200,
+		})
+	end
 end
 
 ---@param session AirtableSession
@@ -261,6 +356,11 @@ local function render_pane(session, pane, record, values, keep_undo)
 	end
 	local buf = pane.buf
 	local layout = pane_layout_of(session, pane, record, values)
+	pane.empty = layout.empty == true
+	pane.people = layout.people or {}
+	if layout.has_people or #pane.people > 0 then
+		session.wants_viewer = true
+	end
 	local row, col = current_cursor(pane)
 
 	pane.rendering = true
@@ -270,7 +370,9 @@ local function render_pane(session, pane, record, values, keep_undo)
 
 	vim.api.nvim_buf_clear_namespace(buf, M.NAMESPACE, 0, -1)
 	vim.api.nvim_buf_clear_namespace(buf, M.SECTION_NS, 0, -1)
+	vim.api.nvim_buf_clear_namespace(buf, M.PEOPLE_NS, 0, -1)
 	render.apply_extmarks(buf, M.NAMESPACE, layout.extmarks)
+	paint_people(session, pane)
 	pane.rules = 0
 	for _, mark in ipairs(layout.extmarks) do
 		if mark.opts.virt_lines then
@@ -278,13 +380,8 @@ local function render_pane(session, pane, record, values, keep_undo)
 		end
 	end
 	if pane.kind == "header" then
-		local updated = render.updated_text(record, session.schema or {})
-		if updated then
-			vim.api.nvim_buf_set_extmark(buf, M.NAMESPACE, 0, 0, {
-				virt_text = { { updated, "Comment" } },
-				virt_text_pos = "right_align",
-			})
-		end
+		pane.right_mark = nil
+		M.draw_header_right(session, record)
 	end
 	pane.sections = {}
 	for _, section in ipairs(layout.sections) do
@@ -297,6 +394,9 @@ local function render_pane(session, pane, record, values, keep_undo)
 	end
 	pane.static = regions.static_text(buf, pane.regions)
 	regions.decorate(buf, pane.regions)
+	if pane.kind == "fields" then
+		pane.meta = todo.decorate(buf)
+	end
 
 	if row then
 		row = math.min(row, vim.api.nvim_buf_line_count(buf) - 1)
@@ -423,8 +523,10 @@ function on_change(session, pane)
 	local grew = line_count ~= pane.line_count
 	pane.line_count = line_count
 	regions.decorate(pane.buf, pane.regions)
+	local meta = pane.kind == "fields" and todo.decorate(pane.buf) or pane.meta
 	autosave.changed(session)
-	if grew then
+	if grew or meta ~= pane.meta then
+		pane.meta = meta
 		schedule_sync()
 	end
 end
@@ -482,6 +584,9 @@ local render_view
 ---@param id string
 ---@return integer? win
 local function focus_pane(session, view, id)
+	if session.zoomed and session.zoomed ~= id then
+		session.zoomed = nil
+	end
 	local win = view.wins[id]
 	if not (win and vim.api.nvim_win_is_valid(win)) then
 		--- The layout may close the float of the cursor: Neovim then enters the host,
@@ -501,7 +606,7 @@ end
 ---@return string id of the pane the cursor goes to first
 local function first_pane(session)
 	for _, pane in ipairs(session.panes) do
-		if pane.kind == "fields" then
+		if pane.kind == "fields" and not pane.empty then
 			return pane.id
 		end
 	end
@@ -579,6 +684,17 @@ function M.edit(session, entry, origin)
 	end
 end
 
+---Draws the header again, now that who the viewer is is known (their name in bold).
+---@param session AirtableSession
+local function refresh_header(session)
+	local pane = M.pane(session, "header")
+	if pane and not session.closed and vim.api.nvim_buf_is_valid(pane.buf) then
+		render_pane(session, pane, session.record, regions.values(pane.buf, pane.regions), true)
+		collect_regions(session)
+		schedule_sync()
+	end
+end
+
 ---@param session AirtableSession
 local function load_comments(session)
 	session.comments = nil
@@ -600,12 +716,23 @@ local function load_comments(session)
 			notify.error(err)
 			return done({})
 		end
-		if #list == 0 then
+		if #list == 0 and not session.wants_viewer then
 			return done(list)
 		end
 		api.whoami(function(viewer)
+			if session.closed then
+				return
+			end
 			session.viewer = viewer
 			done(list)
+			if session.wants_viewer and viewer then
+				refresh_header(session)
+				for _, pane in ipairs(session.panes) do
+					if pane.kind == "fields" and vim.api.nvim_buf_is_valid(pane.buf) then
+						paint_people(session, pane)
+					end
+				end
+			end
 		end)
 	end)
 end
@@ -701,17 +828,9 @@ local function set_keymaps(session, pane)
 		vim.keymap.set(mode, lhs, rhs, { buffer = buf, desc = desc, expr = expr, nowait = true })
 	end
 
-	if pane.kind == "comments" then
-		map("n", "<CR>", function()
-			actions.with_record_url(session.record_id, function(url)
-				vim.ui.open(url)
-			end)
-		end, "Open the record in the browser")
-	else
-		map("n", "<CR>", function()
-			actions.open_buffer_menu(session)
-		end, "Airtable record actions")
-	end
+	map("n", "<CR>", function()
+		actions.open_buffer_menu(session)
+	end, "Airtable record actions")
 
 	map("n", "go", function()
 		local url = ui.url_under_cursor()
@@ -741,6 +860,13 @@ local function set_keymaps(session, pane)
 		M.toggle_fold(session)
 	end, "Fold or unfold the pane")
 
+	map("n", "=", function()
+		M.raise(session)
+	end, "Open the pane, then show it alone")
+	map("n", "-", function()
+		M.lower(session)
+	end, "Show the other panes again, then fold the pane")
+
 	map("n", "q", function()
 		M.quit(session)
 	end, "Save and close the record")
@@ -769,6 +895,25 @@ local function set_keymaps(session, pane)
 			end
 			return key
 		end
+	end
+	--- An empty value ends its row: a normal-mode cursor stops before it, outside the
+	--- field, where Neovim refuses `i`, `a` and `A` (the buffer is not modifiable there).
+	local function insert_into_empty(key)
+		return function()
+			local row = current_cursor(pane)
+			local line = row and vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+			for _, region in ipairs(pane.regions) do
+				local sr, sc, er, ec = regions.range(buf, region)
+				if line and sr == row and er == row and sc == ec and ec >= #line then
+					vim.bo[buf].modifiable = true
+					return "A"
+				end
+			end
+			return key
+		end
+	end
+	for _, key in ipairs({ "i", "a", "A" }) do
+		map("n", key, insert_into_empty(key), "Insert", true)
 	end
 	map("n", "o", guard_single_line("o"), "Open line below", true)
 	map("n", "O", guard_single_line("O"), "Open line above", true)
@@ -868,16 +1013,21 @@ local function place(session, view, pane, rect)
 	}
 	if not header then
 		local folded = session.folded[pane.id]
-		cfg.title = { { " " .. (folded and "▸ " or "") .. pane.title .. " ", "FloatTitle" } }
+		local meta = (pane.meta and ("  " .. pane.meta) or "") .. (folded and pane.meta_folded and ("  " .. pane.meta_folded) or "")
+		cfg.title = { { " " .. (folded and "▸ " or "") .. pane.title .. meta .. " ", "FloatTitle" } }
 		cfg.title_pos = "left"
 		cfg.footer = rect.hidden > 0 and { { string.format(" +%d lines ", rect.hidden), "Comment" } } or ""
 		cfg.footer_pos = "right"
 	end
 	local key = vim.inspect(cfg)
 	local win = view.wins[pane.id]
+	local border_hl = ("NormalFloat:Normal,FloatBorder:%s"):format(view.active == pane.id and "AirtableBorderActive" or "AirtableBorder")
 	if win and vim.api.nvim_win_is_valid(win) then
 		if view.placed[pane.id] ~= key then
 			vim.api.nvim_win_set_config(win, cfg)
+		end
+		if not header and vim.wo[win].winhighlight ~= border_hl then
+			vim.wo[win].winhighlight = border_hl
 		end
 	else
 		win = vim.api.nvim_open_win(
@@ -886,11 +1036,15 @@ local function place(session, view, pane, rect)
 			vim.tbl_extend("force", cfg, { style = "minimal", focusable = false, mouse = true })
 		)
 		window_options(win, {
-			wrap = true,
+			--- The header's rule is wider than the window and its title is one row.
+			wrap = not header,
 			linebreak = true,
 			cursorline = false,
 			foldenable = false,
-			winhighlight = "NormalFloat:Normal",
+			--- Tasks are drawn as ☐ and ☑ (airtable.todo), shown as typed in Insert mode.
+			conceallevel = 2,
+			concealcursor = "nc",
+			winhighlight = header and "NormalFloat:Normal" or border_hl,
 		})
 		view.wins[pane.id] = win
 	end
@@ -911,7 +1065,8 @@ function render_view(session, view)
 
 	local body = {}
 	for _, pane in ipairs(session.panes) do
-		local shown = pane.kind == "fields" or (pane.kind == "comments" and not (session.comments and #session.comments == 0))
+		local shown = (pane.kind == "fields" and not pane.empty)
+			or (pane.kind == "comments" and not (session.comments and #session.comments == 0))
 		if shown then
 			table.insert(body, pane)
 		end
@@ -922,12 +1077,30 @@ function render_view(session, view)
 				id = pane.id,
 				wanted = widths and measure(pane, widths[pane.id]) or pane.line_count,
 				long = pane.long,
-				half = pane.half,
 				folded = session.folded[pane.id] == true,
 			}
 		end, body)
 	end
-	local opts = { focus = focused, stack_below = config.options.buffer.stack_below }
+	local header = M.pane(session, "header")
+	if header and header.width ~= width then
+		header.width = width
+		render_pane(session, header, session.record, regions.values(header.buf, header.regions), true)
+		collect_regions(session)
+	end
+	local header_height = header and header.line_count or pane_layout.HEADER
+	local zoom = session.zoomed
+	if zoom and not vim.iter(body):any(function(pane)
+		return pane.id == zoom
+	end) then
+		zoom, session.zoomed = nil, nil
+	end
+	local opts = {
+		focus = focused,
+		stack_below = config.options.buffer.stack_below,
+		wide_from = config.options.buffer.wide_from,
+		header = header_height,
+		zoom = zoom,
+	}
 	local rects = pane_layout.compute(width, height, slots(), opts)
 	local widths = {}
 	for _, rect in ipairs(rects) do
@@ -935,10 +1108,19 @@ function render_view(session, view)
 	end
 	rects = pane_layout.compute(width, height, slots(widths), opts)
 
-	local header = M.pane(session, "header")
-	local header_rect = { id = "header", row = 0, col = 0, width = width, height = 1, hidden = 0, unit = 0 }
+	local header_rect = { id = "header", row = 0, col = 0, width = width, height = header_height, hidden = 0, unit = 0 }
 	view.rects = { header_rect }
 	vim.list_extend(view.rects, rects)
+	view.active = current_view_of == view and current or nil
+
+	local dropped = 0
+	for _, rect in ipairs(rects) do
+		dropped = dropped + (rect.height == 0 and 1 or 0)
+	end
+	if view.hidden ~= dropped then
+		view.hidden = dropped
+		M.draw_header_right(session)
+	end
 
 	local keep = { header = true }
 	if header then
@@ -955,6 +1137,11 @@ function render_view(session, view)
 		if not keep[id] then
 			remove_float(view, id)
 		end
+	end
+	local narrow = width < M.NARROW
+	if view.narrow ~= narrow then
+		view.narrow = narrow
+		M.decorate_prs(session)
 	end
 end
 
@@ -1182,7 +1369,7 @@ local function on_win_enter()
 		local changed = view.last ~= id
 		view.last, session.last_pane = id, id
 		point_previous_at_host(view, win)
-		if changed then
+		if changed or view.active ~= id then
 			schedule_sync()
 		end
 		return
@@ -1191,6 +1378,8 @@ local function on_win_enter()
 	if previous and previous_id and left ~= win and vim.api.nvim_win_is_valid(previous.host_win) then
 		vim.cmd("noautocmd call win_gotoid(" .. previous.host_win .. ")")
 		vim.cmd("noautocmd call win_gotoid(" .. win .. ")")
+		--- The cursor left the view: its border is no longer the active one.
+		schedule_sync()
 	end
 end
 
@@ -1273,14 +1462,53 @@ local function windows_of(session)
 	end, vim.api.nvim_tabpage_list_wins(0))
 end
 
----Folds the pane of the cursor to one row, or unfolds it.
+---Folds the pane of the cursor to one row, or unfolds it. In the comments, the comment
+---under the cursor folds to its first line, or opens.
 ---@param session AirtableSession
 function M.toggle_fold(session)
 	local pane = current_pane(session)
 	if not pane or pane.kind == "header" then
 		return
 	end
+	local comment, span = M.comment_at_cursor(session)
+	if comment and span then
+		session.comment_folds[comment.id] = not span.folded
+		render_comments(session, pane)
+		pcall(vim.api.nvim_win_set_cursor, 0, { span.first + 1, 0 })
+		sync()
+		return
+	end
 	session.folded[pane.id] = not session.folded[pane.id] or nil
+	sync()
+end
+
+---`=`: a folded pane opens, an open one is shown alone, in the whole window.
+---@param session AirtableSession
+function M.raise(session)
+	local pane = current_pane(session)
+	if not pane or pane.kind == "header" then
+		return
+	end
+	if session.folded[pane.id] then
+		session.folded[pane.id] = nil
+	elseif session.zoomed ~= pane.id then
+		session.zoomed = pane.id
+	end
+	sync()
+end
+
+---`-`: a pane shown alone opens with the others, an open one folds to one row.
+---@param session AirtableSession
+function M.lower(session)
+	local pane = current_pane(session)
+	if not pane or pane.kind == "header" then
+		return
+	end
+	if session.zoomed == pane.id then
+		session.zoomed = nil
+	else
+		session.folded[pane.id] = true
+	end
 	sync()
 end
 
@@ -1303,13 +1531,19 @@ function M.quit(session)
 	vim.cmd("bdelete! " .. buf)
 end
 
----Faint state, CI and review of each GitHub PR linked in the record (needs prs.nvim).
----Fetched in the background once per PR, then cached; the text shows when it arrives.
+---Under this width of the window, the cue after a PR link is short.
+M.NARROW = 100
+
+---State, CI and review of each GitHub PR linked in the record (needs prs.nvim), after its
+---link. Fetched in the background once per PR, then cached; the cue shows when it arrives.
 ---@param session AirtableSession
 function M.decorate_prs(session)
 	if session.closed or not github.available() then
 		return
 	end
+	local view = next(session.views) and select(2, next(session.views))
+	local width = view and vim.api.nvim_win_is_valid(view.host_win) and vim.api.nvim_win_get_width(view.host_win) or vim.o.columns
+	local narrow = width < M.NARROW
 	for _, pane in ipairs(session.panes) do
 		if pane.kind ~= "comments" and vim.api.nvim_buf_is_valid(pane.buf) then
 			vim.api.nvim_buf_clear_namespace(pane.buf, M.PR_NS, 0, -1)
@@ -1317,13 +1551,15 @@ function M.decorate_prs(session)
 				local url = line:match("https?://[^%s%)%]>\"']+")
 				local repo, number = github.parse(url)
 				if repo then
-					local text = github.cached(repo, number)
-					if text then
+					local info = github.cached(repo, number)
+					if info then
+						local chunks = { { "  " } }
+						vim.list_extend(chunks, github.cue_chunks(info, narrow))
 						vim.api.nvim_buf_set_extmark(pane.buf, M.PR_NS, row - 1, 0, {
-							virt_text = { { "  " .. text, "Comment" } },
+							virt_text = chunks,
 							virt_text_pos = "eol",
 						})
-					elseif text == nil then
+					elseif info == nil then
 						github.fetch(repo, number, function()
 							if not session.pr_scheduled then
 								session.pr_scheduled = true
@@ -1419,6 +1655,7 @@ local function create_session(record, schema)
 		has_saved = false,
 		closed = false,
 		folded = {},
+		comment_folds = {},
 		views = {},
 		edit_bufs = {},
 		panes = {},

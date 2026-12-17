@@ -10,10 +10,14 @@ local ui = require("airtable.ui")
 local M = {}
 
 M.EMPTY = "_Empty._"
+--- What an empty editable field shows in the record view's panes.
+M.DASH = "—"
+M.MAX_LABEL_WIDTH = 18
+M.LABEL_GAP = 2
 M.UNTITLED = "(untitled)"
 
 local DEFAULT_LEFT_BORDER = "▌ "
-local LEFT_BORDER_HL = "Comment"
+local LEFT_BORDER_HL = "AirtableBar"
 local DEFAULT_EDITABLE_BORDER_COLOR = "#FFA500"
 
 --- Airtable field types whose value is a single line of text in the API.
@@ -123,7 +127,8 @@ local function section_mark(row, width)
 	return { line = row, col = 0, opts = { hl_group = "AirtableSection", end_col = width } }
 end
 
-M.RULE_WIDTH = 48
+--- Wider than any window: a rule reaches the edge whatever the width (prs does the same).
+M.RULE_WIDTH = 500
 
 ---A faint line below the last text row of each section but the last.
 ---@param lines string[]
@@ -172,6 +177,9 @@ end
 ---@return AirtableLayout
 function M.layout(record, opts)
 	opts = opts or {}
+	--- Row mode, for the panes of the record view: labelled rows, no `##` headings, empty
+	--- read-only fields left out.
+	local rows = opts.rows == true
 	local exclude = opts.exclude or {}
 	local values = opts.values or {}
 	local schema = opts.schema or {}
@@ -205,6 +213,152 @@ function M.layout(record, opts)
 			title_entry = entry
 			break
 		end
+	end
+
+	local people, label_width, pending_blank = {}, 0, false
+	if rows then
+		for _, entry in ipairs(fields) do
+			if not config.is_title_key(entry.key) and not exclude[entry.key] and (not opts.keys or opts.keys[entry.key]) then
+				label_width = math.max(label_width, vim.fn.strdisplaywidth(heading_for(entry.key)))
+			end
+		end
+		label_width = math.min(label_width, M.MAX_LABEL_WIDTH) + M.LABEL_GAP
+	end
+
+	---@return boolean shown false when the field is hidden: empty and read-only
+	local function add_row(entry, raw)
+		local field, key = entry.field, entry.key
+		local editable = config.editable_entry(field) ~= nil
+		local inline = is_inline(field)
+		local field_type = field_types[field]
+		local border, border_hl = M.left_border(), M.border_hl(field)
+		local label = heading_for(key)
+		local text = format.display(raw, entry.date_format, "datetime")
+		local empty = not inline and text == ""
+		if empty and not editable then
+			return false
+		end
+
+		local short
+		if inline then
+			short = M.SINGLE_LINE_TYPES[field_type or ""] == true
+		else
+			short = field_type ~= "multilineText" and field_type ~= "richText" and not text:find("\n", 1, true)
+		end
+		--- A pane of one plain field is named by its border: only the body.
+		if not opts.labelled and style.classify(key) == "plain" then
+			short = false
+		end
+
+		if pending_blank then
+			table.insert(lines, "")
+			pending_blank = false
+		end
+		table.insert(sections, { key = key, row = #lines })
+
+		local function label_mark(row)
+			table.insert(extmarks, { line = row, col = 0, opts = { hl_group = "AirtableLabel", end_col = #label } })
+		end
+		local function bar(row)
+			if editable then
+				table.insert(extmarks, border_mark(row, border, border_hl))
+			else
+				table.insert(extmarks, border_mark(row, (" "):rep(vim.fn.strdisplaywidth(border)), "Normal"))
+			end
+		end
+		local prefix = label .. (" "):rep(math.max(M.LABEL_GAP, label_width - vim.fn.strdisplaywidth(label)))
+
+		if short and inline then
+			local baseline = format.field(raw)
+			local value = (values[field] or baseline):gsub("\n", " ")
+			table.insert(lines, prefix .. value)
+			label_mark(#lines - 1)
+			add_region(entry, {
+				kind = "inline",
+				start_row = #lines - 1,
+				start_col = #prefix,
+				end_row = #lines - 1,
+				end_col = #prefix + #value,
+				baseline = baseline,
+				single_line = true,
+				placeholder = M.DASH,
+				border = { border, border_hl },
+			})
+			return true
+		end
+
+		if short then
+			local line, marks = prefix, {}
+			if empty then
+				table.insert(marks, { #line, #line + #M.DASH, "AirtableEmpty" })
+				line = line .. M.DASH
+			elseif format.is_person(raw) then
+				--- Coloured by the view (`AirtablePerson`, `AirtableMe` for the viewer), which
+				--- knows who that is.
+				for i, person in ipairs(format.people(raw)) do
+					local name = "@" .. tostring(person.name or person.email or person.id)
+					line = line .. (i > 1 and " " or "")
+					table.insert(people, { line = #lines, col = #line, end_col = #line + #name, id = person.id, email = person.email })
+					line = line .. name
+				end
+			elseif field_type == "singleSelect" or field_type == "multipleSelects" or style.classify(key) == "pill" then
+				local colors = choice_colors(schema[field])
+				local is_status = style.key_has(key, { "status" })
+				for i, value in ipairs(format.values(raw)) do
+					local look = is_status and style.status(field, value, schema[field])
+					local shown = " " .. ((look and look.icon) and (look.icon .. " ") or "") .. value .. " "
+					line = line .. (i > 1 and " " or "")
+					local color = look and look.color or style.value_color(colors[value], value)
+					local chunks = ui.pill("x", color)
+					table.insert(marks, { #line, #line + #shown, #chunks == 3 and chunks[2][2] or "Normal" })
+					line = line .. shown
+				end
+			else
+				line = line .. text
+			end
+			table.insert(lines, line)
+			label_mark(#lines - 1)
+			bar(#lines - 1)
+			for _, mark in ipairs(marks) do
+				table.insert(extmarks, { line = #lines - 1, col = mark[1], opts = { hl_group = mark[3], end_col = mark[2] } })
+			end
+			return true
+		end
+
+		if opts.labelled then
+			table.insert(lines, label)
+			label_mark(#lines - 1)
+			table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
+		end
+		if inline then
+			local baseline = format.field(raw)
+			local single_line = M.SINGLE_LINE_TYPES[field_type or ""] == true
+			local value = values[field] or baseline
+			local body = vim.split(single_line and value:gsub("\n", " ") or value, "\n", { plain = true })
+			local start_row = #lines
+			vim.list_extend(lines, body)
+			add_region(entry, {
+				kind = "block",
+				start_row = start_row,
+				start_col = 0,
+				end_row = #lines - 1,
+				end_col = #lines[#lines],
+				baseline = baseline,
+				single_line = single_line,
+				placeholder = M.DASH,
+				border = { border, border_hl },
+			})
+		else
+			for _, body_line in ipairs(vim.split(empty and M.DASH or text, "\n", { plain = true })) do
+				table.insert(lines, body_line)
+				table.insert(extmarks, border_mark(#lines - 1, border, border_hl))
+				if empty then
+					table.insert(extmarks, { line = #lines - 1, col = 0, opts = { hl_group = "AirtableEmpty", end_col = #M.DASH } })
+				end
+			end
+		end
+		pending_blank = true
+		return true
 	end
 	if opts.title ~= false then
 		table.insert(sections, { key = title_entry and title_entry.key or "title", row = 0 })
@@ -255,6 +409,10 @@ function M.layout(record, opts)
 
 		local raw_value = record.fields[field]
 		if raw_value == nil and opts.skip_missing then
+			goto continue
+		end
+		if rows then
+			add_row(entry, raw_value)
 			goto continue
 		end
 
@@ -388,7 +546,9 @@ function M.layout(record, opts)
 		::continue::
 	end
 
-	vim.list_extend(extmarks, rule_marks(lines, sections, virtual_rows))
+	if not rows then
+		vim.list_extend(extmarks, rule_marks(lines, sections, virtual_rows))
+	end
 	local updated = opts.title ~= false and updated_text(record, schema)
 	if updated and lines[2] == "" then
 		table.insert(extmarks, {
@@ -398,7 +558,7 @@ function M.layout(record, opts)
 		})
 	end
 
-	return { lines = lines, extmarks = extmarks, regions = regions, sections = sections }
+	return { lines = lines, extmarks = extmarks, regions = regions, sections = sections, people = people }
 end
 
 M.updated_text = updated_text
@@ -452,7 +612,13 @@ function M.trim(layout)
 	local sections = vim.tbl_map(function(section)
 		return { key = section.key, row = shift(section.row) }
 	end, layout.sections)
-	return { lines = lines, extmarks = extmarks, regions = regions, sections = sections }
+	local people = {}
+	for _, person in ipairs(layout.people or {}) do
+		if person.line >= first and person.line <= last then
+			table.insert(people, vim.tbl_extend("force", person, { line = person.line - first }))
+		end
+	end
+	return { lines = lines, extmarks = extmarks, regions = regions, sections = sections, people = people }
 end
 
 ---@param buf integer

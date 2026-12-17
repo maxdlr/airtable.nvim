@@ -117,8 +117,12 @@ buffer.style        Optional `{ section_border_character,
                     "#FFA500". The color must be a hex value.
 buffer.layout       The panes of the record, see |airtable-layout|. Absent
                     by default: the panes are built from the fields.
-buffer.stack_below  Window width under which half panes stack in one
-                    column. Default: 100.
+buffer.stack_below  Window width under which the panes are in one column.
+                    Default: 100.
+buffer.wide_from    Window width from which the panes are in three columns,
+                    else two. Default: 170.
+buffer.header       `{ chip?, cues? }`, see |airtable-header|. Absent by
+                    default: found from the words of the keys.
 pickers             List of pickers, see below.
 
                                                            *airtable-picker*
@@ -197,30 +201,76 @@ always reaches the plugin.
 A record opens in a buffer of filetype `airtable`. It acts like any buffer for
 windows, splits, `:e` and `:b`, and `:w` saves it. Each window showing it is
 split into panes: floats anchored to the window, each a buffer highlighted
-with the markdown treesitter parser. The header is one line on top: the title,
-the save state (unsaved, saving, saved, not saved) and, if the table has a
-"last modified time" field, "updated 2d ago".
+with the markdown treesitter parser. The header is on top, see
+|airtable-header|: the title, a row of cues and a rule, the save state
+(unsaved, saving, saved, not saved) and, if the table has a "last modified
+time" field, "updated 2d ago".
 
-In a pane, each `buffer.fields` entry becomes a section, styled from its key:
-keys containing `status`, `assignee`, `reviewer`, `type`, `priority`,
-`label`, `squad` or `application` become colored pills; keys containing
-`name`, `title` or `id` get heading emphasis; the rest is plain text with a
-left border bar. A pane of one field shows no heading: its border title names
-it. Sections are separated by a faint virtual line (`AirtableRule`), and their
-headers use `AirtableSection`. Empty values use `AirtableEmpty`.
+                                                            *airtable-header*
+The second row of the header holds the cues: first the status chip, drawn in
+the colors of the picker tables (`result_line_prefix` icon and color, or the
+`result_line` color rules for that value), else the choice color of Airtable.
+Then, in this order, the fields of `buffer.fields` whose key has the word
+`priority`, `assignee`, `flag`, `loe` or `raf`; the chip is the one whose key
+has the word `status`. Select values are pills, people are `@name` (you in
+bold, once the token's user is known: one cached request), dates are relative
+("2d ago"), the rest is "Label value". A cue without a value is not drawn.
+What does not fit the width goes to a third row, then is dropped.
+`buffer.header` chooses them instead: >lua
+  header = { chip = "Status", cues = { "Priority", "LOE (Jours)" } },
+<
+The names are Airtable field names, shown or not in `buffer.fields`.
+
+In a pane, each `buffer.fields` entry becomes a row: its label
+(`AirtableLabel`), padded so the values line up, then its value. Select values
+are colored chips (the status one with its picker icon and color, see
+|airtable-header|), people are `@name` (`AirtablePerson`, yours
+`AirtableMe`), dates follow `date_format`. A multiline field is its label,
+then its text under it, with a blank row between two such fields. A pane of
+one plain field shows no label: its border title names it. Every row of an
+editable field starts with a bar, in the color of
+`buffer.style.editable_section_border_color`; the other rows keep the same
+space, empty. An empty editable field shows a
+faint `—` where to type; an empty read-only field is left out, and a pane
+with nothing left is not drawn. On an empty single-line value (it ends its
+row), `i`, `a` and `A` start typing in it.
+
+Task lists in a field (`- [ ]`, `- [x]`) are drawn as ☐ and ☑ (`AirtableDone`
+for a ticked one), the text staying as typed and showing as typed in Insert
+mode. The pane title counts them: "Todo Dev  2/5". Ticking one is editing the
+text.
 
 The record fits the window: no page scroll. Short panes take the rows their
 text needs; long panes (multiline and rich text fields) share the rows left.
 When they do not fit, the pane of the cursor opens in full and the others
 shrink, their border ending with a faint `+N lines`. A pane taller than the
-window alone takes it all and scrolls inside. <C-h>, <C-j>, <C-k> and <C-l>
-move between panes, and past the edge to the window beside.
+window alone takes it all and scrolls inside. A pane left out for lack of room
+is counted at the right of the header: "+2 hidden". <C-h>, <C-j>, <C-k> and
+<C-l> move between panes (<C-j> and <C-k> along a column, <C-h> and <C-l> to
+the nearest pane of the next one), and past the edge to the window beside;
+moving into a pane that was left out lays the record out again with it open.
+The border of the pane with the cursor is `AirtableBorderActive`, the others
+`AirtableBorder`.
+
+A pane has three levels. `=` goes up: a folded pane opens, an open one is shown
+alone, in the whole window (the others are then "hidden"). `-` goes down: a pane
+shown alone opens with the others again, an open one folds to one row. Moving
+to another pane ends the isolation. Both are |airtable-keys| actions too
+(`raise`, `lower`), unmapped except for these two keys.
 
 The comments pane, when the record has comments, lists them newest first,
-those mentioning you first, with DD/MM dates. It shows a loading line while
-they load. <CR> in it opens the record in the browser.
+those mentioning you first. Each is a thread: `@author · 2h` (now, minutes,
+hours, "yesterday", then DD/MM) with its text under it, a bar on the left
+(`AirtableThread`, `AirtableMention` for a comment that mentions you, marked
+`@`), and the mentions in the text colored. The comments after the third and
+the very long ones are folded to their first line (`▸`). Its border title
+counts them: "Comments  3 · @ 1", and, once the pane is folded, tells the last
+one: "last @Ann 2h". It shows a loading line while they load. <CR> in it opens
+the same menu as anywhere, with "Show comment" first when the cursor is on a
+comment: that one in full, in a centered float closed with `q` or <Esc>.
 
-`za` folds the pane of the cursor to one row, or unfolds it. `q` saves what is
+`za` folds the pane of the cursor to one row, or unfolds it; in the comments,
+it folds the comment under the cursor. `q` saves what is
 pending, then closes the record (`:bdelete`; the window stays if it is the
 last one). `?` lists the keys and the actions of the menu in a float.
 
@@ -243,18 +293,31 @@ means listed in `buffer.editable`; long means a multiline or rich text field.
   }
 <
 `fields` are Airtable field names from `buffer.fields`. A name that is not
-there, or already in a pane, is skipped with a warning. Two consecutive
-`width = "half"` panes sit side by side, unless the window is narrower than
-`buffer.stack_below`. The fields of no pane go into a last "Other" pane, and
-the comments go last when the layout has no `{ comments = true }` pane. The
-title field is always in the header.
+there, or already in a pane, is skipped with a warning. The fields of no pane
+go into a last "Other" pane, and the comments go last when the layout has no
+`{ comments = true }` pane. The title field is always in the header.
+
+The panes flow, in order, into columns: one column in a window narrower than
+`buffer.stack_below` (100), two from there, three from `buffer.wide_from`
+(170). The columns are as wide as each other, and the panes are cut into them
+so that the tallest column is as short as it can be, the first columns taking
+the most panes on a tie. Each column has its own room: the pane with the
+cursor opens in full in its own. `width` ("full" or "half") is kept for older
+configurations and no longer decides anything.
+
+With legolar.nvim installed (optional, Neovim >= 0.11), its layout engine, the
+`panes` preset, does the arithmetic of each column (which pane is open, folded
+or left out, and by how many rows); the windows stay the record's own. Without
+it the built-in engine, which gives the same rectangles, is used.
 
                                                             *airtable-github*
 With prs.nvim installed, links to GitHub pull requests get the `K` and `gb`
 keys (|airtable-keymaps|), and the <CR> menu offers "Open PR in a buffer".
-Next to each such link in the record, a faint text shows the PR's state, CI
-and review ("open · CI ✓ · approved"). It is fetched in the background, once
-per PR per session; |airtable-keys| `refresh` fetches it again. Without
+After each such link in the record, a cue shows the PR's state (`● open`,
+`○ draft`, merged, closed, in prs.nvim's colors), its checks (`CI ✓ 12 ✗ 1`),
+its review decision (`✓ approved`) and its reviewers. In a window narrower than
+100 columns it is short: `● open · CI ✓ · ✓`. It is fetched in the background,
+once per PR per session; |airtable-keys| `refresh` fetches it again. Without
 prs.nvim, none of this exists.
 
 ================================================================================
@@ -281,7 +344,10 @@ In the record buffer (buffer-local):
 
   <CR>      Actions, the field under the cursor first.
   go        Open the URL under the cursor.
-  za        Fold or unfold the pane of the cursor.
+  za        Fold or unfold the pane of the cursor (in the comments: the
+            comment under the cursor).
+  =, -      Raise or lower the pane: show it alone, then open it; fold it.
+            They replace the native `=` and `-` in the record.
   <C-hjkl>  Go to the pane on the left, below, above or on the right.
   q         Save, then close the record.
   ?         Help: the keys and actions.
@@ -290,6 +356,7 @@ In the record buffer (buffer-local):
   gb        With prs.nvim, on a PR link or an `owner/repo#123` reference:
             open it in a prs.nvim buffer.
   o, O      Refused on a single-line field.
+  i, a, A   On an empty single-line value, type into it.
   :w        Save pending text edits now.
 
 Every menu action can also be bound, see |airtable-keys|. Floats that only
@@ -317,9 +384,11 @@ id with dashes.
   copy_url      both            Copy its URL, in `copy_format`.
   copy_urls     picker          Copy the selected records' URLs.
   comments      both            Browse its comments.
+  show_comment  record buffer   The comment under the cursor, in a float.
   refresh       record buffer   Reload the record.
   help          record buffer   The help float.
   fold          record buffer   Fold or unfold the pane (`za`).
+  raise, lower  record buffer   The pane up (`=`) or down (`-`) a level.
   open_link     record buffer   Open the link in the field under the cursor.
   open_pr       record buffer   Open that PR in a prs.nvim buffer.
   copy_field    record buffer   Copy the field under the cursor.
@@ -390,9 +459,20 @@ after |:colorscheme|.
                        DiagnosticError, Keyword, DiagnosticHint, Constant.
                        Select values keep Airtable's own colors.
   AirtableSection      Section headers: the foreground of Title, bold.
-  AirtableRule         The line between sections: the foreground of Comment,
-                       not italic.
+  AirtableRule         The rule under the header and between the sections of
+                       the picker preview: the foreground of Comment, not
+                       italic.
   AirtableEmpty        Empty values, in the picker and the buffer (Comment).
+  AirtableLabel        The labels of the rows of a pane (Title).
+  AirtableBar          The faint bar of a read-only text (Comment).
+  AirtableCue          The labels of the header cues (Comment).
+  AirtablePerson       `@name` (Special).
+  AirtableMe           Your own `@name`: the foreground of Special, bold.
+  AirtableMention      A comment that mentions you (DiagnosticWarn).
+  AirtableThread       The bar of a comment (Comment).
+  AirtableDone         A ticked todo (DiagnosticOk).
+  AirtableBorder       The border of the panes without the cursor (Comment).
+  AirtableBorderActive The border of the pane with the cursor (Function).
 
 Colors you give as hex values are turned into groups on use:
 
@@ -409,8 +489,10 @@ Other colors are existing groups, such as `Normal`.
     :checkhealth airtable
 <
 Checks the Neovim version, plenary.nvim, `curl`, snacks.nvim, honcho.nvim
-(API v1), prs.nvim (optional), whether the token environment variable is set
-(its value is never read out or shown, and no request is sent), and the
-configuration.
+(API v1), prs.nvim and legolar.nvim (optional), whether the token environment
+variable is set (its value is never read out or shown, and no request is
+sent), and the configuration. A field of `buffer.editable` that is not in
+`buffer.fields` is a warning: no pane of the record shows it, it can only be
+edited from the <CR> menu.
 
 vim:tw=78:ts=8:ft=help:norl:

@@ -154,7 +154,7 @@ describe("record buffer menu", function()
 			local K = vim.fn.maparg("K", "n", false, true).callback
 			local gb = vim.fn.maparg("gb", "n", false, true).callback
 
-			goto_text("_Empty._")
+			goto_text("Estimate")
 			assert.equals("K", K())
 			gb()
 			assert.same({}, opened)
@@ -177,9 +177,9 @@ describe("record buffer menu", function()
 		assert(ok, err)
 	end)
 
-	it("starts with the record's actions on an empty read-only field", function()
-		goto_text("_Empty._")
-		assert.equals("Open in browser", labels(actions.buffer_items(session))[1])
+	it("leaves an empty read-only field out: its pane is gone", function()
+		assert.is_true(view.pane(session, "read_only_text").empty)
+		assert.is_nil(view._views(session.buf)[1].wins["read_only_text"])
 	end)
 
 	it("picks a select value from its colored choices, current one preselected", function()
@@ -207,7 +207,7 @@ describe("record buffer menu", function()
 		helpers.setup({ buffer = { editable = editable } })
 		schema.Hours = { type = "number" }
 		session.record.fields.Hours = 2
-		goto_text("_Empty._")
+		goto_text("Estimate")
 		local item = vim.tbl_filter(function(i)
 			return i.label == "Edit Hours"
 		end, actions.buffer_items(session))[1]
@@ -217,7 +217,7 @@ describe("record buffer menu", function()
 		vim.api.nvim_buf_set_lines(0, 0, -1, false, { "4.5" })
 		vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(compose.SAVE_KEY, true, false, true), "xt", false)
 		assert.same({ { Hours = 4.5 } }, updates)
-		assert.equals("read_only_text", view.pane_of(vim.api.nvim_get_current_buf()).id)
+		assert.equals("editable", view.pane_of(vim.api.nvim_get_current_buf()).id)
 		assert.equals(session, view.session(vim.api.nvim_get_current_buf()))
 	end)
 end)

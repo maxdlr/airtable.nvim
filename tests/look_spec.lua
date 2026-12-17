@@ -67,6 +67,50 @@ describe("highlight groups", function()
 	end)
 end)
 
+describe("record view styles", function()
+	it("links the new groups to theme groups, overridable", function()
+		for _, group in ipairs({
+			"AirtableLabel",
+			"AirtableBar",
+			"AirtableCue",
+			"AirtablePerson",
+			"AirtableMention",
+			"AirtableThread",
+			"AirtableDone",
+			"AirtableBorder",
+			"AirtableBorderActive",
+		}) do
+			local raw = vim.api.nvim_get_hl(0, { name = group })
+			assert.is_truthy(raw.link, group .. " is not linked")
+			assert.is_true(raw.default, group .. " is not a default")
+		end
+		assert.is_true(hl("AirtableMe").bold)
+	end)
+
+	it("takes a status icon and color from the picker table, then from the schema", function()
+		helpers.setup({
+			pickers = {
+				{
+					name = "P",
+					result_line = { { field = "Status", hl = { { value = "Doing", color = "#FFBF5E" } } } },
+					result_line_prefix = {
+						{ { icon = "X", color = "#112233" }, { field = "Status", value = "Todo" } },
+						{ "Y", { field = "Status", value = { "Done", "Closed" } } },
+					},
+				},
+			},
+		})
+		local info = helpers.SCHEMA.Status
+		assert.same({ icon = "X", color = "#112233" }, style.status("Status", "Todo", info))
+		assert.same({ icon = nil, color = "#FFBF5E" }, style.status("Status", "Doing", info))
+		assert.equals("Y", style.status("Status", "Closed", info).icon)
+		assert.matches("^AirtableValue%d$", style.status("Status", "Unknown", info).color)
+		assert.equals("#20C933", style.status("Status", "Other", {
+			choices = { { name = "Other", color = "greenBright" } },
+		}).color)
+	end)
+end)
+
 describe("record layout look", function()
 	before_each(function()
 		helpers.setup()

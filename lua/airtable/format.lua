@@ -38,6 +38,31 @@ function M.values(value)
 	return parts
 end
 
+---A collaborator ({id, email, name}) or a list of them.
+---@param raw any
+---@return boolean
+function M.is_person(raw)
+	if type(raw) ~= "table" then
+		return false
+	end
+	local first = raw.email and raw or raw[1]
+	return type(first) == "table" and first.email ~= nil
+end
+
+---@param raw any a collaborator or a list of them
+---@return table[]
+function M.people(raw)
+	if type(raw) ~= "table" then
+		return {}
+	end
+	if raw.email then
+		return { raw }
+	end
+	return vim.tbl_filter(function(person)
+		return type(person) == "table"
+	end, raw)
+end
+
 ---@alias AirtableDateFormat 'datetime'|'date'|'time'|'short_date'|'relative'
 
 M.DATE_FORMATS = { "datetime", "date", "time", "short_date", "relative" }

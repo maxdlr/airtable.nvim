@@ -56,6 +56,11 @@ local function check_dependencies(items)
 	else
 		add(items, "ok", "honcho.nvim found (API v1, focus and float)")
 	end
+	if vim.fn.has("nvim-0.11") == 1 and M.has_module("legolar.layout") then
+		add(items, "ok", "legolar.nvim found (optional: does the arithmetic of the record's pane layout)")
+	else
+		add(items, "info", "legolar.nvim not found, or Neovim < 0.11 (optional: the built-in pane layout is used)")
+	end
 	if M.has_module("prs.hover") then
 		add(items, "ok", "prs.nvim found (optional: GitHub PR links in records)")
 	else
@@ -113,6 +118,22 @@ local function check_config(items, options)
 	end
 	if valid then
 		add(items, "ok", "configuration is valid")
+	end
+	local shown = {}
+	for _, entry in ipairs(options.buffer.fields or {}) do
+		shown[entry.field] = true
+	end
+	for _, editable in ipairs(options.buffer.editable or {}) do
+		if type(editable.field) == "string" and not shown[editable.field] then
+			add(
+				items,
+				"warn",
+				string.format(
+					"`buffer.editable` field %q is not in `buffer.fields`: no pane of the record shows it, it can only be edited from the <CR> menu. Add it to `buffer.fields` (and to a pane of `buffer.layout`).",
+					editable.field
+				)
+			)
+		end
 	end
 	if options.buffer.editable and #options.buffer.editable > 0 then
 		add(items, "info", "buffer.editable is set: the token also needs the data.records:write scope")

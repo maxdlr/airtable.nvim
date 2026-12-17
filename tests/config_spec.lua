@@ -45,6 +45,19 @@ describe("config", function()
 		assert.matches('result_line "Seen" has invalid date_format "yesterday"', notified[1].message)
 	end)
 
+	it("accepts buffer.header and drops a malformed one with an error", function()
+		config.setup({
+			base_id = "app",
+			table_name = "T",
+			buffer = { header = { chip = "Status", cues = { "Priority" } } },
+		})
+		assert.same({ chip = "Status", cues = { "Priority" } }, config.options.buffer.header)
+		assert.are.equal(0, #notified)
+		config.setup({ base_id = "app", table_name = "T", buffer = { header = { cues = { 3 } } } })
+		assert.is_nil(config.options.buffer.header)
+		assert.are.equal(1, #notified)
+	end)
+
 	it("keeps editable fields that the buffer doesn't show, without a warning", function()
 		config.setup({
 			base_id = "app",

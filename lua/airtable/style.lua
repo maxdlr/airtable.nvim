@@ -27,6 +27,15 @@ local LINKS = {
 	AirtableValue6 = "DiagnosticHint",
 	AirtableValue7 = "Constant",
 	AirtableEmpty = "Comment",
+	AirtableLabel = "Title",
+	AirtableBar = "Comment",
+	AirtableCue = "Comment",
+	AirtablePerson = "Special",
+	AirtableMention = "DiagnosticWarn",
+	AirtableThread = "Comment",
+	AirtableDone = "DiagnosticOk",
+	AirtableBorder = "Comment",
+	AirtableBorderActive = "Function",
 }
 
 ---@param name string
@@ -43,6 +52,8 @@ function M.setup_highlights()
 	local title = attrs_of("Title")
 	vim.api.nvim_set_hl(0, "AirtableSection", { fg = title.fg, bg = title.bg, bold = true, default = true })
 	vim.api.nvim_set_hl(0, "AirtableRule", { fg = attrs_of("Comment").fg, italic = false, default = true })
+	local special = attrs_of("Special")
+	vim.api.nvim_set_hl(0, "AirtableMe", { fg = special.fg, bg = special.bg, bold = true, default = true })
 end
 
 M.setup_highlights()
@@ -67,7 +78,54 @@ M.ICONS = {
 	split = "\239\131\155", --- nf-fa-columns, U+F0DB
 	help = "\239\129\153", --- nf-fa-question_circle, U+F059
 	pull_request = "\239\144\135", --- nf-oct-git_pull_request, U+F407
+	todo_done = "\226\152\145", --- U+2611
+	todo_open = "\226\152\144", --- U+2610
+	flag = "\226\154\145", --- U+2691
+	fold_closed = "\226\150\184", --- U+25B8
 }
+
+---The icon and color a status value has in the pickers: `result_line_prefix` icons and
+---`result_line` color rules of any picker. Falls back to the Airtable choice color,
+---then to a color picked from the value; no icon in that case.
+---@param field string
+---@param value string
+---@param info AirtableFieldInfo? the field's schema, for the choice color
+---@return { icon: string?, color: string }
+function M.status(field, value, info)
+	local icon, color
+	for _, picker in ipairs(require("airtable.config").options.pickers or {}) do
+		for _, rule in ipairs(picker.result_line_prefix or {}) do
+			local shown, condition = rule[1], rule[2]
+			local wanted = condition and condition.value
+			if condition and condition.field == field and (wanted == value or (type(wanted) == "table" and vim.tbl_contains(wanted, value))) then
+				if type(shown) == "table" then
+					icon, color = icon or shown.icon, color or shown.color
+				else
+					icon = icon or shown
+				end
+			end
+		end
+		for _, section in ipairs(picker.result_line or {}) do
+			if section.field == field and type(section.hl) == "table" then
+				for _, rule in ipairs(section.hl) do
+					if rule.value == value then
+						color = color or rule.color
+					end
+				end
+			end
+		end
+	end
+	if not color then
+		local choice_color
+		for _, choice in ipairs(info and info.choices or {}) do
+			if choice.name == value then
+				choice_color = choice.color
+			end
+		end
+		color = M.value_color(choice_color, value)
+	end
+	return { icon = icon ~= "" and icon or nil, color = color }
+end
 
 ---The colors a select choice can have in Airtable (the schema's `choice.color`).
 M.CHOICE_COLORS = {
@@ -155,16 +213,33 @@ local function has_word(words, list)
 	return false
 end
 
+---@param key any
+---@return table<string, boolean> the lowercase words of a key ("QA Assignee" -> qa, assignee)
+local function words_of(key)
+	local words = {}
+	if type(key) == "string" then
+		for word in key:gsub("(%l)(%u)", "%1 %2"):lower():gmatch("%w+") do
+			words[word] = true
+		end
+	end
+	return words
+end
+
+---Whether the key holds one of the words, as a whole word, a trailing "s" allowed.
+---@param key any
+---@param list string[]
+---@return boolean
+function M.key_has(key, list)
+	return has_word(words_of(key), list)
+end
+
 ---@param key any a `buffer.fields` key
 ---@return AirtableSectionStyle
 function M.classify(key)
 	if type(key) ~= "string" then
 		return "plain"
 	end
-	local words = {}
-	for word in key:gsub("(%l)(%u)", "%1 %2"):lower():gmatch("%w+") do
-		words[word] = true
-	end
+	local words = words_of(key)
 	if has_word(words, PILL_WORDS) then
 		return "pill"
 	end
