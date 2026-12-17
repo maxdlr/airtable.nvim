@@ -498,6 +498,7 @@ local airtable = require('airtable')
 airtable.parse_record_url('https://airtable.com/appX/tblY/recZ…') -- 'recZ…', or nil
 airtable.open_record('recZ…')                    -- a record id or a record URL
 airtable.open_record(url, { split = true })      -- in a vertical split to the right
+airtable.hover_record(url)                       -- a read-only float near the cursor (async, cached 60 s)
 
 -- A picker (the default one, or { picker = 'name' }) that hands the choice to you
 -- instead of showing the action menu. Nothing is written to Airtable.

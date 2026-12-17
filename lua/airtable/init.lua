@@ -68,6 +68,15 @@ function M.open_record(id_or_url, opts)
 	require("airtable.view").open(record_id, { split = opts and opts.split })
 end
 
+---Shows a record in a read-only float near the cursor, as the picker preview renders it.
+---Loads in the background (a loading line shows meanwhile) and never blocks. `q`, `<Esc>`
+---or moving the cursor away closes it; calling it again while shown focuses the float.
+---@param id_or_url string a record id (`rec…`) or a record URL
+---@param opts table? reserved
+function M.hover_record(id_or_url, opts)
+	require("airtable.hover").show(id_or_url, opts)
+end
+
 ---Opens a picker; choosing a record calls `on_pick(record_id, url)` instead of showing
 ---the action menu. Pasting a record URL or id in the search picks that record.
 ---@param opts { picker: string? }? picker: a picker name, default: `default_filter`

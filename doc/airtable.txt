@@ -351,6 +351,14 @@ require("airtable").open_record({id_or_url}, {opts})
     record URL. With `{ split = true }`, in a vertical split to the right. A
     record already shown in a window of this tab page is focused instead.
 
+                                                    *airtable.hover_record()*
+require("airtable").hover_record({id_or_url}, {opts})
+    Show a record in a read-only float near the cursor, rendered like the
+    picker preview (title, pills, short fields; long text is cut). It loads in
+    the background with a loading line, and the record is cached for a minute.
+    `q`, `<Esc>` or moving the cursor away closes it; calling it again while
+    it is shown focuses it. A missing token or an API error shows one notify.
+
                                                 *airtable.parse_record_url()*
 require("airtable").parse_record_url({url})
     The record id in an Airtable record URL, or nil.
